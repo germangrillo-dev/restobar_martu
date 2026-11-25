@@ -1111,7 +1111,9 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
   const [mpCfg, setMpCfg] = useState({ token: "", terminales: null, terminalId: "", cargando: false, error: "" });
   const cargarMpEstado = () => fetch(serverUrl + "/api/mp/estado").then((r) => r.json()).then((d) => { if (d && d.ok) setMpEstado(d); }).catch(() => {});
   React.useEffect(() => { cargarMpEstado(); }, []);
-  const cobrarConLector = async (monto, desc) => {
+  const mpOnPagadoRef = React.useRef(null); // que hacer cuando se aprueba (pago dividido: completar ese renglon)
+  const cobrarConLector = async (monto, desc, onPagado) => {
+    mpOnPagadoRef.current = onPagado || null;
     setMpCobro({ id: null, estado: "enviando", monto, desc });
     try {
       const r = await fetch(serverUrl + "/api/mp/cobrar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ monto, descripcion: desc }) }).then((x) => x.json());
@@ -1125,7 +1127,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
       try {
         const d = await fetch(serverUrl + "/api/mp/cobro/" + encodeURIComponent(mpCobro.id)).then((x) => x.json());
         if (!d.ok) return;
-        if (d.estado === "pagado") { setMpCobro((c) => c && c.id === mpCobro.id ? { ...c, estado: "pagado", pagoId: d.pagoId, medio: d.medio, neto: d.neto, cargos: d.cargos || [] } : c); setCobroRef("MP " + (d.pagoId || mpCobro.id)); if (d.neto != null && d.neto < mpCobro.monto - 0.009) setCobroNeto(String(d.neto)); setToast({ tipo: "ok", texto: "✅ Pago aprobado en el lector: " + pesos(mpCobro.monto) + (d.neto != null && d.neto < mpCobro.monto ? " (neto " + pesos(d.neto) + ")" : "") + ". Ahora elegí ticket / factura." }); }
+        if (d.estado === "pagado") { setMpCobro((c) => c && c.id === mpCobro.id ? { ...c, estado: "pagado", pagoId: d.pagoId, medio: d.medio, neto: d.neto, cargos: d.cargos || [] } : c); if (mpOnPagadoRef.current) { try { mpOnPagadoRef.current(d); } catch {} } else { setCobroRef("MP " + (d.pagoId || mpCobro.id)); if (d.neto != null && d.neto < mpCobro.monto - 0.009) setCobroNeto(String(d.neto)); } setToast({ tipo: "ok", texto: "✅ Pago aprobado en el lector: " + pesos(mpCobro.monto) + (d.neto != null && d.neto < mpCobro.monto ? " (neto " + pesos(d.neto) + ")" : "") + ". Ahora elegí ticket / factura." }); }
         else if (d.estado !== "pendiente") setMpCobro((c) => c && c.id === mpCobro.id ? { ...c, estado: d.estado } : c);
       } catch {}
     }, 3000);
@@ -1140,15 +1142,16 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
   React.useEffect(() => { setFactAlm({ on: false, cant: "1", nombre: "Almuerzo" }); setCobroRecargoOn(true); setCcObs(""); }, [showCobroModal && showCobroModal.id, showPagoDelivery && showPagoDelivery.id]);
   const cancelarLector = async () => { if (mpCobro && mpCobro.id) { try { await fetch(serverUrl + "/api/mp/cobro/" + encodeURIComponent(mpCobro.id) + "/cancelar", { method: "POST" }); } catch {} } setMpCobro(null); };
   // Boton / estado del lector dentro del cobro (mesa o delivery)
-  const lectorMP = (monto, desc) => {
+  const lectorMP = (monto, desc, onPagado) => {
     if (!mpEstado.configurado) return null;
     const c = mpCobro && mpCobro.desc === desc ? mpCobro : null;
-    if (!c) return <button type="button" onClick={() => cobrarConLector(monto, desc)} className="w-full py-3 rounded-lg font-bold" style={{ background: "#009ee3", color: "#fff" }}>📟 Cobrar {pesos(monto)} con el lector</button>;
+    if (!c && !(monto > 0)) return null;
+    if (!c) return <button type="button" onClick={() => cobrarConLector(monto, desc, onPagado)} className="w-full py-3 rounded-lg font-bold" style={{ background: "#009ee3", color: "#fff" }}>📟 Cobrar {pesos(monto)} con el lector</button>;
     const box = (bg, txt, extra) => <div className="rounded-lg p-3 flex flex-col gap-2" style={{ background: bg, border: "1px solid " + C.border, fontSize: 13 }}><div style={{ fontWeight: 700 }}>{txt}</div>{extra}</div>;
     if (c.estado === "enviando") return box("#e6f6fd", "Enviando " + pesos(c.monto) + " al lector…");
     if (c.estado === "pendiente") return box("#e6f6fd", "📟 Esperando el pago en el lector (" + pesos(c.monto) + ")… Pasá la tarjeta o el QR.", <button type="button" onClick={cancelarLector} className="py-2 rounded-lg text-sm font-bold" style={{ background: "#fff", color: C.red, border: "1px solid " + C.red }}>Cancelar cobro en el lector</button>);
     if (c.estado === "pagado") return box("#e8f7ec", "✅ Pago aprobado " + pesos(c.monto) + (c.pagoId ? " · operación " + c.pagoId : "") + ". Elegí ticket o factura abajo para terminar.", (c.cargos || []).length > 0 ? <div style={{ fontSize: 12, fontWeight: 400 }}>{c.cargos.map((x, i) => <div key={i} className="flex justify-between"><span>{x.tipo}</span><span>− {pesos(x.monto)}</span></div>)}{c.neto != null && <div className="flex justify-between" style={{ fontWeight: 700, borderTop: "1px solid " + C.border, marginTop: 2 }}><span>Recibís</span><span>{pesos(c.neto)}</span></div>}</div> : (c.neto == null ? <div style={{ fontSize: 11, color: C.muted, fontWeight: 400 }}>Mercado Pago todavía no informó los cargos; si querés, cargá el neto a mano.</div> : null));
-    return box("#fdecec", (c.estado === "error" ? "⚠️ " + (c.error || "Error") : c.estado === "vencido" ? "⌛ El cobro venció en el lector (5 min)." : c.estado === "rechazado" ? "❌ Pago rechazado." : "Cobro cancelado."), <button type="button" onClick={() => cobrarConLector(monto, desc)} className="py-2 rounded-lg text-sm font-bold" style={{ background: "#009ee3", color: "#fff" }}>Reintentar</button>);
+    return box("#fdecec", (c.estado === "error" ? "⚠️ " + (c.error || "Error") : c.estado === "vencido" ? "⌛ El cobro venció en el lector (5 min)." : c.estado === "rechazado" ? "❌ Pago rechazado." : "Cobro cancelado."), <button type="button" onClick={() => cobrarConLector(monto, desc, onPagado)} className="py-2 rounded-lg text-sm font-bold" style={{ background: "#009ee3", color: "#fff" }}>Reintentar</button>);
   };
   const normTxt = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const cliFiltrados = (q) => { const n = normTxt(q).trim(); const lista = [...(config.clientes || [])].sort((a, b) => normTxt(a.nombre).localeCompare(normTxt(b.nombre))); if (!n) return lista; const nd = n.replace(/[^0-9]/g, ""); return lista.filter((c) => normTxt(c.nombre).includes(n) || (nd && (String(c.cuit || "").replace(/[^0-9]/g, "").includes(nd) || String(c.telefono || "").replace(/[^0-9]/g, "").includes(nd)))); };
@@ -3794,6 +3797,7 @@ const cancelarDelivery = (d) => {
         <button onClick={() => setCobroMixto((prev) => prev.filter((_, i) => i !== idx))} className="w-8 h-8 rounded-md flex items-center justify-center" style={{ background: C.base, color: C.red }}><X size={14} /></button>
       </div>
       {p.metodo !== "Efectivo" && <input style={{ ...inputStyle, marginTop: -4 }} placeholder={"N° comprobante / referencia (" + p.metodo + ")"} value={p.ref || ""} onChange={(e) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: e.target.value } : x))} />}
+      {MEDIOS_RECARGO.includes(p.metodo) && !p.ref && lectorMP(numDec(p.monto) || 0, "Mesa " + showCobroModal.id + " · pago " + (idx + 1), (d) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: "MP " + (d.pagoId || ""), ...(d.neto != null && d.neto < (numDec(x.monto) || 0) - 0.009 ? { neto: String(d.neto) } : {}) } : x)))}
       {campoNeto(p.metodo, numDec(p.monto) || 0, p.neto, (v) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, neto: v } : x)))}
     </React.Fragment>))}
     <button onClick={() => setCobroMixto((prev) => [...prev, { metodo: "Efectivo", monto: "", ref: "" }])} className="w-full py-2 rounded-lg text-sm font-semibold" style={{ background: C.base, border: "1px dashed " + C.border, color: C.muted }}>+ Agregar pago</button>
@@ -3976,6 +3980,7 @@ const cancelarDelivery = (d) => {
                       <button onClick={() => setDelivMixto((prev) => prev.filter((_, i) => i !== idx))} className="w-8 h-8 rounded-md flex items-center justify-center" style={{ background: C.raised2, color: C.red }}><X size={14} /></button>
                     </div>
                     {pg.metodo !== "Efectivo" && <input style={inputStyle} placeholder="N° comprobante / referencia del pago" value={pg.ref || ""} onChange={(e) => setDelivMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: e.target.value } : x))} />}
+                    {MEDIOS_RECARGO.includes(pg.metodo) && !pg.ref && lectorMP(numDec(pg.monto) || 0, "Delivery " + (showPagoDelivery.cliente || "") + " · pago " + (idx + 1), (d) => setDelivMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: "MP " + (d.pagoId || ""), ...(d.neto != null && d.neto < (numDec(x.monto) || 0) - 0.009 ? { neto: String(d.neto) } : {}) } : x)))}
                     {campoNeto(pg.metodo, numDec(pg.monto) || 0, pg.neto, (v) => setDelivMixto((prev) => prev.map((x, i) => i === idx ? { ...x, neto: v } : x)))}
                   </div>
                 ))}
