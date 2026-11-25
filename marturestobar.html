@@ -49,6 +49,7 @@ const Minus = (p) => <Ic {...p} paths={["M5 12h14"]} />;
 const Trash2 = (p) => <Ic {...p} paths={["M3 6h18", "M8 6V4h8v2", "M6 6l1 14h10l1-14"]} />;
 const Send = (p) => <Ic {...p} paths={["M22 2L11 13", "M22 2l-7 20-4-9-9-4z"]} />;
 const RotateCcw = (p) => <Ic {...p} paths={["M3 3v6h6", "M3.5 9a9 9 0 1 0 2.1-3.4L3 9"]} />;
+const ChartIc = (p) => <Ic {...p} paths={["M3 3v18h18", "M7 15v3", "M12 10v8", "M17 6v12"]} />;
 const Package = (p) => <Ic {...p} paths={["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8"]} />;
 const ClipboardList = (p) => <Ic {...p} paths={["M9 4h6v3H9z", "M7 5H5v15h14V5h-2", "M9 11h6", "M9 15h6"]} />;
 const AlertTriangle = (p) => <Ic {...p} paths={["M12 3l10 18H2z", "M12 9v5", "M12 18h.01"]} />;
@@ -928,10 +929,11 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     const cli = (config.clientes || []).find((c) => c.id === clienteId);
     markMesaDirty(id);
     const itemsCC = [...(mesas[id]?.enviado || []), ...(mesas[id]?.lineas || []), ...(mesas[id]?.despachado || []), ...(mesas[id]?.bebidas || [])].map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
-    cargoACuenta(clienteId, total, "Mesa " + id + (cli ? " — " + cli.nombre : ""), { items: itemsCC });
+    const obs = (ccObs || "").trim();
+    cargoACuenta(clienteId, total, "Mesa " + id + (cli ? " — " + cli.nombre : ""), { items: itemsCC, ...(obs ? { nota: obs } : {}) });
     // Registrar la venta en caja para que quede asentada en el cierre
     const movsACuenta = movsDePagosACuenta(id, mesas[id]?.pagosPend, "pagos a cuenta");
-    const mov = { id: uid(), tipo: "venta", concepto: "Mesa " + id + " — Cuenta corriente" + (cli ? " (" + cli.nombre + ")" : ""), monto: total, metodo: "Cuenta corriente", ref: "", hora: hora(), comprobante: "CC" };
+    const mov = { id: uid(), tipo: "venta", concepto: "Mesa " + id + " — Cuenta corriente" + (cli ? " (" + cli.nombre + ")" : "") + (obs ? " · " + obs : ""), monto: total, metodo: "Cuenta corriente", ref: obs, hora: hora(), comprobante: "CC", items: itemsCC };
     const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), mov, ...movsACuenta] };
     const nuevasMesas = { ...mesas, [id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
     setCaja(nuevaCaja);
@@ -939,7 +941,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     postMesas(nuevasMesas);
     postAlServer(nuevaCaja, nuevasMesas, null);
     setOrden(null); setVista("mapa"); setShowCobroModal(null);
-    setCobroMetodo(null); setCcClienteSel("");
+    setCobroMetodo(null); setCcClienteSel(""); setCcObs("");
     setToast({ tipo: "ok", texto: "Mesa " + id + " cargada a cuenta de " + (cli ? cli.nombre : "cliente") + " ($" + total.toLocaleString("es-AR") + ")." });
   };
    const guardarCierreEditado = async () => {
@@ -1022,6 +1024,15 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
    const [addItemCant, setAddItemCant] = useState(1);
   const [showCuentaCorriente, setShowCuentaCorriente] = useState(null); // { clienteId, modo: "ver"|"pagar" }
   const [ccClienteSel, setCcClienteSel] = useState("");
+  const [ccObs, setCcObs] = useState("");
+  // Reportes: ranking de ventas y stock bajo por proveedor
+  const primeroMes = () => hoy().slice(0, 8) + "01";
+  const [rkFiltro, setRkFiltro] = useState({ desde: primeroMes(), hasta: hoy(), orden: "cant", cat: "", q: "" });
+  const [rkDatos, setRkDatos] = useState(null);
+  const [sbProv, setSbProv] = useState("");
+  const [sbTodos, setSbTodos] = useState(false);
+  const cargarRanking = (f) => { const ff = f || rkFiltro; setRkDatos((x) => ({ ...(x || {}), cargando: true })); fetch(serverUrl + "/api/ranking?desde=" + ff.desde + "&hasta=" + ff.hasta).then((r) => r.json()).then((d) => setRkDatos(d && d.ok ? d : { error: (d && d.error) || "Error" })).catch(() => setRkDatos({ error: "Sin conexión con el servidor." })); }; // observacion al cargar a cuenta corriente (ej: quien lo llevo / quien lo pidio)
+  React.useEffect(() => { if (activeTab === "reportes") cargarRanking(); }, [activeTab]);
   const [ccMontoPago, setCcMontoPago] = useState("");
   const [ccPagoPrevio, setCcPagoPrevio] = useState({ on: false, fecha: "" });
   // Notas del local (arreglos, gastos particulares): fecha, texto, monto y de donde se pago
@@ -1051,6 +1062,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     for (const e of sel) {
       if (e.tipo === "cargo") {
         l.push({ t: f(e.fecha) + "  " + e.concepto, izq: true, bold: true });
+        if (e.nota) l.push({ t: "  Obs: " + e.nota, izq: true });
         const its = itemsDeCargo(e);
         if (its.length) its.forEach((it) => l.push({ t: String(it.cant).padStart(3) + "   " + it.nombre + "  " + pesos((Number(it.precio) || 0) * (Number(it.cant) || 1)), izq: true }));
         else l.push({ t: "  (sin detalle)", izq: true });
@@ -1982,10 +1994,11 @@ const cancelarDelivery = (d) => {
     { id: "proveedores", label: "Proveedores", icon: Truck, admin: true },
     { id: "insumos", label: "Insumos", icon: Package, admin: true },
     { id: "carta", label: "Carta", icon: Book, admin: true },
+    { id: "reportes", label: "Reportes", icon: ChartIc, admin: true },
     { id: "config", label: "Config", icon: Settings, admin: true },
   ];
   const tabs = tabsAll.filter((t) => {
-    if (esGerente) return ["caja", "carta", "compras", "proveedores", "insumos"].includes(t.id);
+    if (esGerente) return ["caja", "carta", "compras", "proveedores", "insumos", "reportes"].includes(t.id);
     if (!cajaAbierta) return false;
     if (t.admin && !esAdmin && !(esVisor && t.id === "carta")) return false;
     return true;
@@ -2446,6 +2459,81 @@ const cancelarDelivery = (d) => {
         )}
 
         {/* PROVEEDORES (ABM) */}
+        {/* REPORTES */}
+        {activeTab === "reportes" && (esAdmin || esGerente) && (() => {
+          const catDe = {}; (productos || []).forEach((p) => { catDe[String(p.nombre || "").trim()] = p.cat; });
+          const cats = [...new Set((productos || []).map((p) => p.cat).filter(Boolean))].sort();
+          const qn = normTxt(rkFiltro.q || "");
+          const lista = ((rkDatos && rkDatos.productos) || []).filter((p) => (!rkFiltro.cat || catDe[p.nombre] === rkFiltro.cat) && (!qn || normTxt(p.nombre).includes(qn))).sort((a, b) => rkFiltro.orden === "importe" ? b.importe - a.importe : b.cant - a.cant);
+          const totCant = lista.reduce((a, p) => a + p.cant, 0), totImp = lista.reduce((a, p) => a + p.importe, 0);
+          const maxV = lista.length ? (rkFiltro.orden === "importe" ? lista[0].importe : lista[0].cant) : 1;
+          const setRango = (desde, hasta) => { const f = { ...rkFiltro, desde, hasta }; setRkFiltro(f); cargarRanking(f); };
+          const diasAtras = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+          // Stock bajo: proveedor de cada insumo = el de la ultima factura donde aparece
+          const provDe = {}; [...facturas].sort((a, b) => (a.fecha || "").localeCompare(b.fecha || "")).forEach((f) => (f.items || []).forEach((it) => { if (it.insumo) provDe[it.insumo] = f.proveedor; }));
+          const provs = [...new Set(Object.values(provDe))].sort();
+          const insLista = insumos.filter((i) => { const pr = provDe[i.id] || ""; if (sbProv === "__sin__" ? pr : (sbProv && pr !== sbProv)) return false; return sbTodos || ((stock[i.id] || 0) <= (Number(i.min) || 0) && Number(i.min) > 0) || (stock[i.id] || 0) <= 0; })
+            .sort((a, b) => ((stock[a.id] || 0) - (Number(a.min) || 0)) - ((stock[b.id] || 0) - (Number(b.min) || 0)));
+          const btn = (act, txt, fn) => <button onClick={fn} className="px-3 py-1.5 rounded-lg text-xs font-bold" style={{ background: act ? "#a0785a" : C.base, color: act ? "#fff" : C.text, border: "1px solid " + C.border }}>{txt}</button>;
+          return (
+          <div className="flex flex-col gap-5">
+            <div className="rounded-xl p-4" style={{ background: C.raised, border: "1px solid " + C.border }}>
+              <div className="flex items-center gap-2 mb-3"><span style={{ color: C.amber }}><ChartIc size={18} /></span><h3 style={{ fontWeight: 800, fontSize: 17 }}>Ranking de ventas</h3></div>
+              <div className="flex flex-wrap items-center gap-2 mb-2">
+                {btn(rkFiltro.desde === hoy() && rkFiltro.hasta === hoy(), "Hoy", () => setRango(hoy(), hoy()))}
+                {btn(rkFiltro.desde === diasAtras(6) && rkFiltro.hasta === hoy(), "7 días", () => setRango(diasAtras(6), hoy()))}
+                {btn(rkFiltro.desde === primeroMes() && rkFiltro.hasta === hoy(), "Este mes", () => setRango(primeroMes(), hoy()))}
+                <input type="date" style={{ ...inputStyle, width: 150 }} value={rkFiltro.desde} onChange={(e) => setRango(e.target.value, rkFiltro.hasta)} />
+                <span style={{ color: C.muted }}>a</span>
+                <input type="date" style={{ ...inputStyle, width: 150 }} value={rkFiltro.hasta} onChange={(e) => setRango(rkFiltro.desde, e.target.value)} />
+              </div>
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <span style={{ fontSize: 12, color: C.muted }}>Ordenar por</span>{btn(rkFiltro.orden === "cant", "Cantidad", () => setRkFiltro((x) => ({ ...x, orden: "cant" })))}{btn(rkFiltro.orden === "importe", "Importe", () => setRkFiltro((x) => ({ ...x, orden: "importe" })))}
+                <select style={{ ...inputStyle, width: 170 }} value={rkFiltro.cat} onChange={(e) => setRkFiltro((x) => ({ ...x, cat: e.target.value }))}><option value="">Todas las categorías</option>{cats.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+                <input style={{ ...inputStyle, width: 170 }} placeholder="Buscar producto..." value={rkFiltro.q} onChange={(e) => setRkFiltro((x) => ({ ...x, q: e.target.value }))} />
+              </div>
+              {rkDatos && rkDatos.cargando ? <p style={{ color: C.muted, fontSize: 13 }}>Cargando…</p> : rkDatos && rkDatos.error ? <p style={{ color: C.red, fontSize: 13 }}>{rkDatos.error}</p> : lista.length === 0 ? <p style={{ color: C.muted, fontSize: 13 }}>No hay ventas con detalle en ese período.</p> : (<>
+                <div style={{ fontSize: 13, marginBottom: 6 }}><b>{totCant.toLocaleString("es-AR")}</b> unidades · <b>{pesos(totImp)}</b> · {rkDatos.ventas} ventas</div>
+                <div className="flex flex-col gap-1">{lista.slice(0, 100).map((p, i) => { const v = rkFiltro.orden === "importe" ? p.importe : p.cant; return (
+                  <div key={p.nombre} className="flex items-center gap-2" style={{ fontSize: 13 }}>
+                    <span style={{ width: 26, textAlign: "right", color: C.muted, fontWeight: 700 }}>{i + 1}</span>
+                    <div style={{ flex: 1, minWidth: 0, position: "relative", padding: "4px 8px", borderRadius: 6, background: C.base, overflow: "hidden" }}>
+                      <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: (maxV ? (v / maxV) * 100 : 0) + "%", background: "rgba(160,120,90,.18)" }} />
+                      <span style={{ position: "relative", fontWeight: 600 }}>{p.nombre}</span>{catDe[p.nombre] && <span style={{ position: "relative", color: C.muted, fontSize: 11 }}> · {catDe[p.nombre]}</span>}
+                    </div>
+                    <span style={{ width: 60, textAlign: "right", fontWeight: 800 }}>{p.cant.toLocaleString("es-AR")}</span>
+                    <span style={{ width: 110, textAlign: "right", color: C.muted }}>{pesos(p.importe)}</span>
+                  </div>); })}</div>
+              </>)}
+              <div style={{ fontSize: 11, color: C.muted, marginTop: 8 }}>Cuenta las mesas cobradas desde el 25/11/2026 (antes no se guardaba el detalle) y los deliveries. Los importes son a precio de carta.</div>
+            </div>
+            <div className="rounded-xl p-4" style={{ background: C.raised, border: "1px solid " + C.border }}>
+              <div className="flex items-center gap-2 mb-3"><span style={{ color: C.red }}><Package size={18} /></span><h3 style={{ fontWeight: 800, fontSize: 17 }}>Stock bajo</h3></div>
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <select style={{ ...inputStyle, width: 220 }} value={sbProv} onChange={(e) => setSbProv(e.target.value)}><option value="">Todos los proveedores</option>{provs.map((p) => <option key={p} value={p}>{p}</option>)}<option value="__sin__">Sin proveedor (nunca comprado)</option></select>
+                <label className="flex items-center gap-2" style={{ fontSize: 12, fontWeight: 700, cursor: "pointer" }}><input type="checkbox" checked={sbTodos} onChange={(e) => setSbTodos(e.target.checked)} /> Mostrar todos (no solo los bajos)</label>
+              </div>
+              {insLista.length === 0 ? <p style={{ color: C.muted, fontSize: 13 }}>{sbTodos ? "No hay insumos." : "No hay insumos bajos de stock" + (sbProv ? " de ese proveedor" : "") + "."}</p> : (
+                <div style={{ overflowX: "auto", border: "1px solid " + C.border, borderRadius: 8 }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                    <thead><tr style={{ background: C.raised2, color: C.muted, fontSize: 11, fontWeight: 700, textTransform: "uppercase" }}><th style={{ textAlign: "left", padding: "6px 8px" }}>Insumo</th><th style={{ textAlign: "left", padding: "6px 8px" }}>Proveedor</th><th style={{ textAlign: "right", padding: "6px 8px" }}>Stock</th><th style={{ textAlign: "right", padding: "6px 8px" }}>Mínimo</th><th style={{ textAlign: "right", padding: "6px 8px" }}>Faltan</th></tr></thead>
+                    <tbody>{insLista.map((i) => { const st = stock[i.id] || 0, mn = Number(i.min) || 0, bajo = st <= mn && (mn > 0 || st <= 0); return (
+                      <tr key={i.id} style={{ borderTop: "1px solid " + C.border }}>
+                        <td style={{ padding: "6px 8px", fontWeight: 600 }}>{i.nombre}{bajo && <span style={{ color: C.red, fontSize: 10, fontWeight: 800, marginLeft: 6 }}>BAJO</span>}</td>
+                        <td style={{ padding: "6px 8px", color: C.muted }}>{provDe[i.id] || "—"}</td>
+                        <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, color: bajo ? C.red : C.text }}>{numExacto(st)} {i.unidad}</td>
+                        <td style={{ padding: "6px 8px", textAlign: "right", color: C.muted }}>{mn ? numExacto(mn) + " " + i.unidad : "sin mínimo"}</td>
+                        <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700 }}>{mn > st ? numExacto(mn - st) + " " + i.unidad + ((i.pesoBulto || 1) * (i.factorCompra || 1) > 1 ? " (" + Math.ceil((mn - st) / ((i.pesoBulto || 1) * (i.factorCompra || 1))) + " bulto/s)" : "") : ""}</td>
+                      </tr>); })}</tbody>
+                  </table>
+                </div>
+              )}
+              <div style={{ fontSize: 11, color: C.muted, marginTop: 8 }}>Bajo = stock igual o menor al mínimo del insumo (se carga en Insumos → editar), o sin stock. El proveedor sale de la última factura de compra donde aparece ese insumo.</div>
+            </div>
+          </div>
+          );
+        })()}
+
         {/* NOTAS DEL LOCAL */}
         {activeTab === "config" && configModal === "mp" && (() => {
           const pedirClave = () => window.prompt("Clave de administrador");
@@ -3691,7 +3779,7 @@ const cancelarDelivery = (d) => {
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
         setToast({ tipo: "ok", texto: "Generando factura AFIP..." }); let afipR = null;
         try { const allItems = showCobroModal.itemsCapturados || []; const items = allItems.map(l => { const p = prodById[l.pid]; return { nombre: p?.nombre || l.pid || "Item", cant: l.cant || 1, precio: p?.precio || 0 }; }); const r = await fetch(serverUrl + "/api/afip/facturar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessToken: config.afipAccessToken, items, cbteTipo: 11, cliente: showCobroModal.clienteData || {} }) }); const d = await r.json(); if (d.ok) { afipR = d; setToast({ tipo: "ok", texto: "Factura AFIP CAE: " + d.cae }); } else { setToast({ tipo: "error", texto: "AFIP: " + d.error }); } } catch { setToast({ tipo: "error", texto: "Error conectando con AFIP" }); }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" }));
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);
@@ -3702,7 +3790,7 @@ const cancelarDelivery = (d) => {
         if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => ({ metodo: p.metodo, monto: numDec(p.monto) || 0, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, numDec(p.monto) || 0, p.neto) })).filter((p) => p.monto > 0);
         const suma = pagos.reduce((a, p) => a + p.monto, 0);
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" }));
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);
@@ -3714,7 +3802,7 @@ const cancelarDelivery = (d) => {
         if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => ({ metodo: p.metodo, monto: numDec(p.monto) || 0, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, numDec(p.monto) || 0, p.neto) })).filter((p) => p.monto > 0);
         const suma = pagos.reduce((a, p) => a + p.monto, 0);
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" }));
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);
@@ -3746,6 +3834,7 @@ const cancelarDelivery = (d) => {
                 </select>
                 {(config.clientes || []).length === 0 && <div style={{ fontSize: 12, color: C.muted }}>No hay clientes cargados. Agregá uno en Config → Clientes.</div>}
                  <button onClick={() => setShowNuevoClienteModal(true)} className="w-full py-2 rounded-lg text-sm font-semibold" style={{ background: C.base, border: "1px solid " + C.border, color: C.text }}>+ Agregar cliente</button>
+                <input style={inputStyle} placeholder="Observación (ej: lo pidió / lo llevó Juan)" value={ccObs} onChange={(e) => setCcObs(e.target.value)} />
                 <button onClick={() => confirmarCobroCC(showCobroModal.id, ccClienteSel)} className="w-full py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Cargar a cuenta corriente</button>
               </div>
             ) : (cobroMetodo === "Transferencia" || cobroMetodo === "Tarjeta crédito" || cobroMetodo === "Tarjeta débito" || cobroMetodo === "Mercado Pago") ? (
@@ -3892,12 +3981,16 @@ const cancelarDelivery = (d) => {
                 </select>
                 {(config.clientes || []).length === 0 && <div style={{ fontSize: 12, color: C.muted }}>No hay clientes cargados. Agregá uno en Config → Clientes.</div>}
                  <button onClick={() => setShowNuevoClienteModal(true)} className="w-full py-2 rounded-lg text-sm font-semibold" style={{ background: C.base, border: "1px solid " + C.border, color: C.text }}>+ Agregar cliente</button>
+                <input style={inputStyle} placeholder="Observación (ej: lo pidió / lo llevó Juan)" value={ccObs} onChange={(e) => setCcObs(e.target.value)} />
                 <button onClick={() => {
                     if (!ccClienteSel) { setToast({ tipo: "error", texto: "Elegí un cliente." }); return; }
                   const cli = (config.clientes || []).find((c) => c.id === ccClienteSel);
-                  cargoACuenta(ccClienteSel, showPagoDelivery.total, "Delivery: " + showPagoDelivery.cliente, { items: (showPagoDelivery.items || []).map((it) => ({ nombre: it.nombre || "Item", cant: it.cant || 1, precio: it.precio || 0 })) });
+                  const obs = (ccObs || "").trim();
+                  const itemsDlv = (showPagoDelivery.items || []).map((it) => ({ nombre: it.nombre || "Item", cant: it.cant || 1, precio: it.precio || 0 }));
+                  cargoACuenta(ccClienteSel, showPagoDelivery.total, "Delivery: " + showPagoDelivery.cliente, { items: itemsDlv, ...(obs ? { nota: obs } : {}) });
+                  setCcObs("");
                   // Registrar la venta en caja (Cuenta corriente) para el cierre
-                  const movCC = { id: uid(), tipo: "venta", concepto: "Delivery: " + showPagoDelivery.cliente + " — Cuenta corriente", monto: showPagoDelivery.total, metodo: "Cuenta corriente", ref: "", hora: hora(), comprobante: "CC" };
+                  const movCC = { id: uid(), tipo: "venta", concepto: "Delivery: " + showPagoDelivery.cliente + " — Cuenta corriente" + (obs ? " · " + obs : ""), monto: showPagoDelivery.total, metodo: "Cuenta corriente", ref: obs, hora: hora(), comprobante: "CC", items: itemsDlv };
                   const nuevaCajaCC = { ...caja, movimientos: [...(caja.movimientos || []), movCC] };
                   const nds = deliveriesRef.current.map((x) => x.id === showPagoDelivery.id ? { ...x, estado: "entregado" } : x);
                   setCaja(nuevaCajaCC);

@@ -187,6 +187,8 @@ function initDB() {
   try { getDB().exec("ALTER TABLE facturas ADD COLUMN pagos TEXT"); } catch {}
   // Hora real (ms) de apertura y cierre de cada caja: para ubicar movimientos que llegan tarde (pantalla sin conexion)
   try { getDB().exec("ALTER TABLE caja_sesiones ADD COLUMN abierta_ts INTEGER"); } catch {}
+  // Productos de cada venta (JSON [{nombre, cant, precio}]) para el ranking de ventas
+  try { getDB().exec("ALTER TABLE movimientos ADD COLUMN items TEXT"); } catch {}
   try { getDB().exec("ALTER TABLE caja_sesiones ADD COLUMN cerrada_ts INTEGER"); } catch {}
   try { getDB().exec("ALTER TABLE facturas ADD COLUMN vence TEXT DEFAULT ''"); } catch {}
   try { getDB().exec("ALTER TABLE factura_items ADD COLUMN subtotal REAL DEFAULT 0"); } catch {}
@@ -315,7 +317,7 @@ function saveUsuarios(usuarios) {
 function getCaja() {
   const sesion = getDB().prepare("SELECT * FROM caja_sesiones WHERE activa = 1 ORDER BY id DESC LIMIT 1").get();
   if (!sesion) return null;
-  const movs = getDB().prepare("SELECT * FROM movimientos WHERE sesion_id = ?").all(sesion.id);
+  const movs = getDB().prepare("SELECT * FROM movimientos WHERE sesion_id = ?").all(sesion.id).map((m) => { let items; try { items = m.items ? JSON.parse(m.items) : undefined; } catch { items = undefined; } const r = { ...m }; if (items) r.items = items; else delete r.items; return r; });
   return {
     id: sesion.id,
     fecha: sesion.fecha,
@@ -354,13 +356,14 @@ function addMovimiento(sesionId, mov) {
   const tsExistente = (existente && Number(existente.editado_ts)) || 0;
   if (tsExistente > (Number(mov.editado_ts) || 0)) return;
   getDB().prepare(
-    "INSERT OR REPLACE INTO movimientos (id, sesion_id, tipo, concepto, monto, metodo, hora, ref, usuario, comprobante, cae, cae_vto, afip_cbte, afip_tipo, editado_ts, cambios, comision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "INSERT OR REPLACE INTO movimientos (id, sesion_id, tipo, concepto, monto, metodo, hora, ref, usuario, comprobante, cae, cae_vto, afip_cbte, afip_tipo, editado_ts, cambios, comision, items) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   ).run(
     mov.id, sesionId, mov.tipo, mov.concepto || "", mov.monto, mov.metodo || "",
     mov.hora || "", mov.ref || "", mov.usuario || "", mov.comprobante || "",
     mov.cae || "", mov.caeVto || "", mov.afipCbte || null, mov.afipTipo || "",
     tsExistente || Number(mov.editado_ts) || 0, (existente && existente.cambios) || mov.cambios || "",
-    Math.max(0, Number(mov.comision) || 0)
+    Math.max(0, Number(mov.comision) || 0),
+    Array.isArray(mov.items) && mov.items.length ? JSON.stringify(mov.items.map((i) => ({ nombre: i.nombre, cant: Number(i.cant) || 1, precio: Number(i.precio) || 0 }))) : ((existente && existente.items) || null)
   );
 }
 
@@ -421,6 +424,31 @@ function moverMovimientos(ids, sesionId) {
 function getSesionEnMomento(ts) {
   if (!ts) return null;
   return getDB().prepare("SELECT * FROM caja_sesiones WHERE abierta_ts IS NOT NULL AND abierta_ts <= ? ORDER BY abierta_ts DESC LIMIT 1").get(ts) || null;
+}
+// Ranking de ventas entre dos fechas (YYYY-MM-DD) segun las cajas de esas fechas + deliveries archivados viejos
+function rankingVentas(desde, hasta) {
+  const d = getDB();
+  const rows = d.prepare("SELECT m.id, m.items, m.monto FROM movimientos m JOIN caja_sesiones s ON s.id = m.sesion_id WHERE m.tipo = 'venta' AND m.items IS NOT NULL AND s.fecha >= ? AND s.fecha <= ?").all(desde || "0000", hasta || "9999");
+  const acc = {}; let ventas = 0; const conItems = new Set();
+  const sumar = (it) => { const k = String(it.nombre || "Item").trim(); const a = acc[k] || (acc[k] = { nombre: k, cant: 0, importe: 0 }); const c = Number(it.cant) || 1; a.cant += c; a.importe += c * (Number(it.precio) || 0); };
+  for (const r of rows) {
+    if (/^dlv-.+-\d+$/.test(r.id)) continue; // pagos mixtos de delivery: los items van solo en el primero
+    let items = []; try { items = JSON.parse(r.items) || []; } catch {}
+    if (!items.length) continue;
+    ventas++; conItems.add(r.id); items.forEach(sumar);
+  }
+  // Deliveries archivados (anteriores a que se guardaran los items en la venta)
+  try {
+    for (const a of d.prepare("SELECT id, datos, archivado_ts FROM deliveries_archivo").all()) {
+      if (conItems.has("dlv-" + a.id)) continue;
+      const f = new Date(a.archivado_ts || 0); const fecha = f.getFullYear() + "-" + String(f.getMonth() + 1).padStart(2, "0") + "-" + String(f.getDate()).padStart(2, "0");
+      if (fecha < (desde || "0000") || fecha > (hasta || "9999")) continue;
+      let dl = null; try { dl = JSON.parse(a.datos); } catch {}
+      if (!dl || dl.estado !== "entregado" || !Array.isArray(dl.items)) continue;
+      ventas++; dl.items.forEach(sumar);
+    }
+  } catch {}
+  return { ventas, productos: Object.values(acc).sort((x, y) => y.cant - x.cant) };
 }
 function getSesion(id) { return getDB().prepare("SELECT * FROM caja_sesiones WHERE id = ?").get(id) || null; }
 function getSesionPorFechaTurno(fecha, turno) {
@@ -824,7 +852,7 @@ module.exports = {
   initDB, getDB, closeDB, backupDB,
   getConfig, saveConfig, resetVentas, agregarMovimientosCC, ajustarClientes, ajustarNotas,
   getUsuarios, saveUsuarios,
-  getCaja, createCaja, getDeliveriesArchivo, moverMovimientos, getSesionPorFechaTurno, getSesionEnMomento, getSesion, ajustarStock, agregarFactura, ajustarPagoFactura, borrarFactura, ajustarCostos, addMovimiento, deleteMovimiento, getMovimientosBorrados, getMovimientoById, getVentasEliminadas, cambiarMedioMovimiento, closeCaja, deleteCajaSession, getHistorialCierres, updateSesionArqueo,
+  getCaja, createCaja, getDeliveriesArchivo, moverMovimientos, getSesionPorFechaTurno, getSesionEnMomento, getSesion, rankingVentas, ajustarStock, agregarFactura, ajustarPagoFactura, borrarFactura, ajustarCostos, addMovimiento, deleteMovimiento, getMovimientosBorrados, getMovimientoById, getVentasEliminadas, cambiarMedioMovimiento, closeCaja, deleteCajaSession, getHistorialCierres, updateSesionArqueo,
   getFacturaXNum, setFacturaXNum,
   getMesas, saveMesas, saveMesa,
   getDeliveries, saveDeliveries, deleteDelivery, getDeliveriesBorrados, archivarDeliveries,

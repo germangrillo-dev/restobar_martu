@@ -934,6 +934,10 @@ app.get("/api/diag/caja-log", (req, res) => {
     res.type("text/plain").send(out.join("\n") || "(log vacío o no encontrado)");
   } catch (e) { res.status(500).send(e.message); }
 });
+app.get("/api/ranking", (req, res) => {
+  try { res.json({ ok: true, ...db.rankingVentas(String(req.query.desde || ""), String(req.query.hasta || "")) }); }
+  catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
 app.post("/api/stock/ajuste", (req, res) => {
   try {
     const { sumar, fijar, borrar, reemplazar, motivo } = req.body || {};
