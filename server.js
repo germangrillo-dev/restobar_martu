@@ -848,14 +848,15 @@ function mpApi(method, url, body, headers = {}) {
 }
 function esAdminClave(clave) { let admins = (db.getUsuarios() || []).filter((u) => u.rol === "admin"); if (!admins.length) admins = [{ clave: "1234" }]; return admins.some((u) => String(u.clave) === String(clave || "")); }
 const mpCobros = new Map(); // id orden MP -> { monto, desc, estado, ts }
-app.get("/api/mp/estado", (req, res) => { const c = mpConfig(); res.json({ ok: true, configurado: !!(c.accessToken && c.terminalId), tieneToken: !!c.accessToken, tokenFin: c.accessToken ? String(c.accessToken).slice(-4) : "", terminalId: c.terminalId || "" }); });
+app.get("/api/mp/estado", (req, res) => { const c = mpConfig(); res.json({ ok: true, configurado: !!(c.accessToken && c.terminalId), tieneToken: !!c.accessToken, tokenFin: c.accessToken ? String(c.accessToken).slice(-4) : "", terminalId: c.terminalId || "", recargoPct: Number(c.recargoPct) || 0 }); });
 app.post("/api/mp/config", (req, res) => {
   try {
-    const { clave, accessToken, terminalId } = req.body || {};
+    const { clave, accessToken, terminalId, recargoPct } = req.body || {};
     if (!esAdminClave(clave)) return res.status(403).json({ ok: false, error: "Clave de administrador incorrecta." });
     const c = mpConfig();
     if (accessToken !== undefined && String(accessToken).trim()) c.accessToken = String(accessToken).trim();
     if (terminalId !== undefined) c.terminalId = String(terminalId || "").trim();
+    if (recargoPct !== undefined) { const v = Number(String(recargoPct).replace(",", ".")); c.recargoPct = isFinite(v) && v >= 0 && v <= 50 ? v : 0; }
     mpGuardar(c);
     console.log("[MP] Configuración guardada (terminal " + (c.terminalId || "-") + ")");
     res.json({ ok: true });
