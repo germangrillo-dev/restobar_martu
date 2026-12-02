@@ -782,7 +782,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
   const abrirDelivery = () => { setOrden({ tipo: "delivery", mesaId: null, lineas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } }); setCat("Pizzas"); setVista("orden"); };
   const volver = () => { if (orden && orden.tipo === "mesa") { markMesaDirty(orden.mesaId); setMesas((ms) => { const nm = { ...ms, [orden.mesaId]: { ...ms[orden.mesaId], lineas: orden.lineas, datos: { ...(ms[orden.mesaId]?.datos || { cliente: "", direccion: "", telefono: "", cuit: "" }), ...orden.datos } } }; postMesas(nm); return nm; }); } setOrden(null); setVista("mapa"); };
   // Bebidas de mesa: no pasan por cocina, asi que el stock se descuenta al cargarlas y se devuelve si se quitan
-  const stockBebida = (pid, cant, motivo) => { const rec = prodById[pid]?.receta || []; if (!rec.length || !cant) return; const sumar = {}; for (const [iid, c] of rec) sumar[iid] = (sumar[iid] || 0) - c * cant; cambiarStock({ sumar }, motivo); };
+  const stockBebida = (pid, cant, motivo) => { const rec = prodById[pid]?.receta || []; if (!cant) return; if (!rec.length) { if (cant > 0) setTimeout(() => setToast({ tipo: "error", texto: "\"" + (prodById[pid]?.nombre || "Esta bebida") + "\" no tiene insumo en la receta: no descuenta stock. Cargalo en Carta → editar → Receta." }), 50); return; } const sumar = {}; for (const [iid, c] of rec) sumar[iid] = (sumar[iid] || 0) - c * cant; cambiarStock({ sumar }, motivo); };
   const add = (pid) => {
     if (orden.tipo === "mesa" && String(prodById[pid]?.cat).toLowerCase() === "bebidas") {
       stockBebida(pid, 1, "bebida mesa " + orden.mesaId);
@@ -830,8 +830,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     let descuentaStock = true;
     if (faltan.length) {
       const txt = faltan.map(([iid, c]) => nombreIns(iid) + " (faltan " + numExacto(c - (stock[iid] || 0)) + " " + unidadDe(iid) + ")").join(", ");
-      setToast({ tipo: "error", texto: "Stock bajo: " + txt + " — se envía sin descontar stock." });
-      descuentaStock = false;
+      setToast({ tipo: "error", texto: "Stock bajo: " + txt + " — se descuenta igual (revisá el stock en Insumos)." });
     }
     if (descuentaStock && Object.keys(req).length) cambiarStock({ sumar: Object.fromEntries(Object.entries(req).map(([iid, c]) => [iid, -c])) }, "envio a cocina");
     const itemsTicket = orden.lineas.map((l) => ({ pid: l.pid, cat: prodById[l.pid]?.cat, nombre: prodById[l.pid].nombre, cant: l.cant, precio: prodById[l.pid].precio, nota: l.nota }));
@@ -1673,8 +1672,8 @@ const cancelarDelivery = (d) => {
       const req = {};
       for (const l of items) for (const [iid, c] of (prodById[l.pid]?.receta || [])) req[iid] = (req[iid] || 0) + c * l.cant;
       const faltan = Object.entries(req).filter(([iid, c]) => (stock[iid] || 0) < c);
-      if (faltan.length) { const txt = faltan.map(([iid, c]) => nombreIns(iid) + " (faltan " + numExacto(c - (stock[iid] || 0)) + " " + unidadDe(iid) + ")").join(", "); setToast({ tipo: "error", texto: "Stock bajo: " + txt + " — se envía sin descontar stock." }); }
-      if (!faltan.length && Object.keys(req).length) cambiarStock({ sumar: Object.fromEntries(Object.entries(req).map(([iid, c]) => [iid, -c])) }, "pedido whatsapp");
+      if (faltan.length) { const txt = faltan.map(([iid, c]) => nombreIns(iid) + " (faltan " + numExacto(c - (stock[iid] || 0)) + " " + unidadDe(iid) + ")").join(", "); setToast({ tipo: "error", texto: "Stock bajo: " + txt + " — se descuenta igual (revisá el stock en Insumos)." }); }
+      if (Object.keys(req).length) cambiarStock({ sumar: Object.fromEntries(Object.entries(req).map(([iid, c]) => [iid, -c])) }, "pedido whatsapp");
       setMesas((ms) => { const nm = { ...ms, [wp.mesa]: { ...ms[wp.mesa], enviado: [...ms[wp.mesa].enviado, ...items] } }; markMesaDirty(wp.mesa); postMesas(nm); return nm; });
       const totalItems = items.map(l => ({ pid: l.pid, nombre: prodById[l.pid].nombre, cant: l.cant, precio: prodById[l.pid].precio, nota: l.nota }));
       const total = items.reduce((a, l) => a + (prodById[l.pid]?.precio || 0) * l.cant, 0);
@@ -1688,8 +1687,8 @@ const cancelarDelivery = (d) => {
         const req = {};
         for (const l of items) for (const [iid, c] of (prodById[l.pid]?.receta || [])) req[iid] = (req[iid] || 0) + c * l.cant;
         const faltan = Object.entries(req).filter(([iid, c]) => (stock[iid] || 0) < c);
-        if (faltan.length) { const txt = faltan.map(([iid, c]) => nombreIns(iid) + " (faltan " + numExacto(c - (stock[iid] || 0)) + " " + unidadDe(iid) + ")").join(", "); setToast({ tipo: "error", texto: "Stock bajo: " + txt + " — se envía sin descontar stock." }); }
-        if (!faltan.length && Object.keys(req).length) cambiarStock({ sumar: Object.fromEntries(Object.entries(req).map(([iid, c]) => [iid, -c])) }, "pedido whatsapp");
+        if (faltan.length) { const txt = faltan.map(([iid, c]) => nombreIns(iid) + " (faltan " + numExacto(c - (stock[iid] || 0)) + " " + unidadDe(iid) + ")").join(", "); setToast({ tipo: "error", texto: "Stock bajo: " + txt + " — se descuenta igual (revisá el stock en Insumos)." }); }
+        if (Object.keys(req).length) cambiarStock({ sumar: Object.fromEntries(Object.entries(req).map(([iid, c]) => [iid, -c])) }, "pedido whatsapp");
         const totalItems = items.map(l => ({ pid: l.pid, nombre: prodById[l.pid].nombre, cant: l.cant, precio: prodById[l.pid]?.precio || 0, nota: l.nota }));
         const total = items.reduce((a, l) => a + (prodById[l.pid]?.precio || 0) * l.cant, 0);
         const newDel = { id: uid(), cliente: nombre, direccion, telefono: wp.telefono || "", hora: hora(), fecha: hoy(), remitente: wp.remitente || "", total, items: totalItems, estado: "cocina" };
@@ -3915,8 +3914,8 @@ const cancelarDelivery = (d) => {
               const req = {};
               for (const [iid, c] of (p.receta || [])) req[iid] = (req[iid] || 0) + c * cant;
               const faltan = Object.entries(req).filter(([iid, c]) => (stock[iid] || 0) < c);
-              if (!faltan.length && Object.keys(req).length) cambiarStock({ sumar: Object.fromEntries(Object.entries(req).map(([iid, c]) => [iid, -c])) }, "agregado a delivery");
-              if (faltan.length) setToast({ tipo: "error", texto: "Stock bajo: " + faltan.map(([iid, c]) => nombreIns(iid) + " (faltan " + numExacto(c - (stock[iid] || 0)) + " " + unidadDe(iid) + ")").join(", ") + " — se envía sin descontar stock." });
+              if (Object.keys(req).length) cambiarStock({ sumar: Object.fromEntries(Object.entries(req).map(([iid, c]) => [iid, -c])) }, "agregado a delivery");
+              if (faltan.length) setToast({ tipo: "error", texto: "Stock bajo: " + faltan.map(([iid, c]) => nombreIns(iid) + " (faltan " + numExacto(c - (stock[iid] || 0)) + " " + unidadDe(iid) + ")").join(", ") + " — se descuenta igual (revisá el stock en Insumos)." });
               mandarComanda({ tipo: "delivery", mesaId: null, cliente: showAddItemDelivery.cliente, direccion: showAddItemDelivery.direccion, telefono: showAddItemDelivery.telefono, hora: hora(), agregado: true, items: [{ ...nuevoItem, cat: p.cat }] }, addItemBebACom ?? !!config.enviarBebidas);
               const nuevosItems = [...(showAddItemDelivery.items || []), nuevoItem];
               const nuevoTotal = nuevosItems.reduce((a, it) => a + (it.precio || 0) * (it.cant || 1), 0);
