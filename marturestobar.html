@@ -800,7 +800,17 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
       });
       return;
     }
+    if (grupoDeProducto(pid) && (grupoDeProducto(pid).opciones || []).length) { setShowOpciones({ pid, sel: [], nota: "" }); return; }
     setOrden((o) => { const i = o.lineas.findIndex((l) => l.pid === pid && !l.nota); let nl; if (i >= 0) { nl = [...o.lineas]; nl[i] = { ...nl[i], cant: nl[i].cant + 1 }; } else nl = [...o.lineas, { lid: uid(), pid, cant: 1, nota: "" }]; return { ...o, lineas: nl }; });
+  };
+  const agregarConOpciones = () => {
+    const so = showOpciones; if (!so) return;
+    const g = grupoDeProducto(so.pid); const elegidas = (g ? g.opciones : []).filter((o) => so.sel.includes(o.id));
+    const textoOpc = elegidas.length ? "Con: " + elegidas.map((o) => o.nombre).join(", ") : "";
+    const nota = [textoOpc, (so.nota || "").trim()].filter(Boolean).join(" · ");
+    const linea = { lid: uid(), pid: so.pid, cant: 1, nota, ...(elegidas.length ? { opciones: elegidas.map((o) => ({ id: o.id, nombre: o.nombre })) } : {}) };
+    setOrden((o) => { if (!nota) { const i = o.lineas.findIndex((l) => l.pid === so.pid && !l.nota && !(l.opciones || []).length); if (i >= 0) { const nl = [...o.lineas]; nl[i] = { ...nl[i], cant: nl[i].cant + 1 }; return { ...o, lineas: nl }; } } return { ...o, lineas: [...o.lineas, linea] }; });
+    setShowOpciones(null);
   };
   const agregarEspecial = (esp) => {
     const nombre = String(esp.nombre || "").trim(); const precio = numDec(esp.precio) || 0; const cnt = Math.max(1, parseInt(esp.cant) || 1);
@@ -825,7 +835,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     if (!orden || orden.lineas.length === 0) return;
     if (orden.tipo === "delivery" && (!orden.datos.cliente.trim() || !orden.datos.direccion.trim())) { setToast({ tipo: "error", texto: "Para delivery cargá nombre del cliente y dirección." }); return; }
     const req = {};
-    for (const l of orden.lineas) if (prodById[l.pid]?.receta) for (const [iid, c] of prodById[l.pid].receta) req[iid] = (req[iid] || 0) + c * l.cant;
+    for (const l of orden.lineas) for (const [iid, c] of recetaLinea(l)) req[iid] = (req[iid] || 0) + c * l.cant;
     const faltan = Object.entries(req).filter(([iid, c]) => (stock[iid] || 0) < c);
     let descuentaStock = true;
     if (faltan.length) {
@@ -1020,6 +1030,14 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
    const [addItemBebACom, setAddItemBebACom] = useState(undefined);
    const [verDelivery, setVerDelivery] = useState(null);
    const [showEspecial, setShowEspecial] = useState(null);
+  // ── Guarniciones / opciones: listas reutilizables; cada opción descuenta su porción de stock ──
+  const [showOpciones, setShowOpciones] = useState(null); // { pid, sel: [ids], nota }
+  const [grpEdit, setGrpEdit] = useState(null); // copia en edición: { grupos, asignacion, abierto, filtro }
+  const gruposOpc = config.gruposOpciones || [];
+  const grupoDeProducto = (pid) => { const gid = (config.productoGrupos || {})[pid]; return gid ? gruposOpc.find((g) => g.id === gid) || null : null; };
+  const opcionPorId = (oid) => { for (const g of gruposOpc) { const o = (g.opciones || []).find((x) => x.id === oid); if (o) return o; } return null; };
+  // Receta de una línea: la del plato + la porción de cada guarnición elegida
+  const recetaLinea = (l) => { const r = [...((prodById[l.pid] && prodById[l.pid].receta) || [])]; for (const op of (l.opciones || [])) { const o = opcionPorId(op.id); if (o) for (const it of (o.receta || [])) r.push(it); } return r; };
    const [addItemProd, setAddItemProd] = useState("");
    const [addItemCant, setAddItemCant] = useState(1);
   const [showCuentaCorriente, setShowCuentaCorriente] = useState(null); // { clienteId, modo: "ver"|"pagar" }
@@ -1163,7 +1181,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     if (!l) return;
     const nombre = prodById[l.pid]?.nombre || l.nombre || "item";
     if (!window.confirm("¿Quitar " + cant + " x " + nombre + " de la Mesa " + mesaId + "?")) return;
-    const rec = prodById[l.pid]?.receta || [];
+    const rec = recetaLinea(l);
     if (rec.length && window.confirm("¿Devolver los insumos al stock?\n\nAceptar = sí (no se llegó a preparar)\nCancelar = no (ya se preparó / se tiró)")) {
       const sumar = {}; for (const [iid, c] of rec) sumar[iid] = (sumar[iid] || 0) + c * cant; cambiarStock({ sumar }, "quitado de mesa " + mesaId);
     }
@@ -2737,6 +2755,10 @@ const cancelarDelivery = (d) => {
                 <FileText size={24} />
                 <span style={{ fontSize: 13, fontWeight: 600 }}>AFIP</span>
               </button>
+              <button onClick={() => { setGrpEdit({ grupos: JSON.parse(JSON.stringify(config.gruposOpciones || [])), asignacion: { ...(config.productoGrupos || {}) }, abierto: ((config.gruposOpciones || [])[0] || {}).id || null, filtro: "" }); setConfigModal("guarniciones"); }} className="flex flex-col items-center justify-center gap-2 p-4 rounded-xl" style={{ background: C.raised, border: "1px solid " + C.border, color: C.text }}>
+                <ClipboardList size={24} />
+                <span style={{ fontSize: 13, fontWeight: 600 }}>Guarniciones</span>
+              </button>
               <button onClick={() => setConfigModal("whatsapp")} className="flex flex-col items-center justify-center gap-2 p-4 rounded-xl" style={{ background: C.raised, border: "1px solid " + C.border, color: C.text }}>
                 <Smartphone size={24} />
                 <span style={{ fontSize: 13, fontWeight: 600 }}>WhatsApp</span>
@@ -3006,6 +3028,77 @@ const cancelarDelivery = (d) => {
                 </div>
               </div>
             )}
+            {configModal === "guarniciones" && grpEdit && (() => {
+              const ge = grpEdit;
+              const setG = (gid, f) => setGrpEdit((x) => ({ ...x, grupos: x.grupos.map((g) => g.id === gid ? f(g) : g) }));
+              const setO = (gid, oid, f) => setG(gid, (g) => ({ ...g, opciones: g.opciones.map((o) => o.id === oid ? f(o) : o) }));
+              const g = ge.grupos.find((x) => x.id === ge.abierto);
+              const guardar = () => {
+                const grupos = ge.grupos.map((gr) => ({ id: gr.id, nombre: (gr.nombre || "").trim() || "Opciones", opciones: (gr.opciones || []).filter((o) => (o.nombre || "").trim()).map((o) => ({ id: o.id, nombre: o.nombre.trim(), receta: (o.receta || []).filter((r) => r[0] && (numDec(r[1]) || 0) > 0).map((r) => [r[0], numDec(r[1])]) })) }));
+                const ids = grupos.map((x) => x.id); const asignacion = Object.fromEntries(Object.entries(ge.asignacion).filter(([, gid]) => ids.includes(gid)));
+                setConfig((c) => ({ ...c, gruposOpciones: grupos, productoGrupos: asignacion }));
+                fetch(serverUrl + "/api/caja", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: { gruposOpciones: grupos, productoGrupos: asignacion } }) })
+                  .then(() => setToast({ tipo: "ok", texto: "Guarniciones guardadas." })).catch(() => setToast({ tipo: "error", texto: "Error al guardar." }));
+                setConfigModal(null); setGrpEdit(null);
+              };
+              const prods = productos.filter((p) => String(p.cat || "").toLowerCase() !== "bebidas" && (!ge.filtro || (p.nombre || "").toLowerCase().includes(ge.filtro.toLowerCase()) || (p.cat || "").toLowerCase().includes(ge.filtro.toLowerCase())));
+              return (
+              <div onMouseDown={cerrarSiFondo(() => { setConfigModal(null); setGrpEdit(null); })} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.7)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+                <div onClick={(e) => e.stopPropagation()} className="w-full max-w-3xl rounded-xl p-5 max-h-[92vh] overflow-y-auto" style={{ background: C.raised, border: "1px solid " + C.border }}>
+                  <div className="flex items-center justify-between mb-1">
+                    <h3 style={{ fontWeight: 800, fontSize: 16, color: "#000000" }}>Guarniciones y opciones</h3>
+                    <button onClick={() => { setConfigModal(null); setGrpEdit(null); }} style={{ color: C.muted, background: "none", border: "none", cursor: "pointer" }}><X size={20} /></button>
+                  </div>
+                  <div style={{ fontSize: 12, color: C.muted, marginBottom: 12 }}>Armá una lista (ej. "Guarniciones") con la porción de insumo de cada opción y elegí qué platos la usan. Al cargar esos platos aparece un cartel para tildar las guarniciones; cada una descuenta su porción del stock al enviar a cocina. No cambian el precio.</div>
+                  <div className="flex flex-wrap gap-2 mb-3">
+                    {ge.grupos.map((gr) => <button key={gr.id} onClick={() => setGrpEdit((x) => ({ ...x, abierto: gr.id }))} className="px-3 py-1.5 rounded-lg text-sm font-bold" style={{ background: ge.abierto === gr.id ? "#a0785a" : C.raised2, color: ge.abierto === gr.id ? "#fff" : C.text, border: "1px solid " + C.border }}>{gr.nombre || "(sin nombre)"}</button>)}
+                    <button onClick={() => { const id = uid(); setGrpEdit((x) => ({ ...x, grupos: [...x.grupos, { id, nombre: x.grupos.length ? "Nueva lista" : "Guarniciones", opciones: [] }], abierto: id })); }} className="px-3 py-1.5 rounded-lg text-sm font-semibold" style={{ background: C.base, border: "1px dashed " + C.border, color: C.text }}>+ Nueva lista</button>
+                  </div>
+                  {!g ? <div style={{ fontSize: 13, color: C.muted, padding: 12 }}>Creá una lista para empezar.</div> : (
+                    <div className="flex flex-col gap-3">
+                      <div className="flex gap-2 items-center">
+                        <input className="grp-nombre" style={{ ...inputStyle, flex: 1 }} value={g.nombre} placeholder="Nombre de la lista" onChange={(e) => setG(g.id, (x) => ({ ...x, nombre: e.target.value }))} />
+                        <button onClick={() => { if (!window.confirm("¿Eliminar la lista \"" + (g.nombre || "") + "\"?")) return; setGrpEdit((x) => ({ ...x, grupos: x.grupos.filter((y) => y.id !== g.id), abierto: (x.grupos.find((y) => y.id !== g.id) || {}).id || null })); }} className="px-3 py-2 rounded-lg text-xs font-semibold" style={{ background: "transparent", border: "1px solid " + C.red, color: C.red }}>Eliminar lista</button>
+                      </div>
+                      <div style={{ fontWeight: 800, fontSize: 13 }}>Opciones y porción que descuentan</div>
+                      {(g.opciones || []).map((o) => (
+                        <div key={o.id} className="rounded-lg p-2 flex flex-col gap-1.5" style={{ background: C.base, border: "1px solid " + C.border }}>
+                          <div className="flex gap-2 items-center">
+                            <input className="opc-nombre" style={{ ...inputStyle, flex: 1 }} placeholder="Ej: Arroz" value={o.nombre} onChange={(e) => setO(g.id, o.id, (x) => ({ ...x, nombre: e.target.value }))} />
+                            <button title="Quitar opción" onClick={() => setG(g.id, (x) => ({ ...x, opciones: x.opciones.filter((y) => y.id !== o.id) }))} style={{ color: C.red, background: "none", border: "none", cursor: "pointer" }}><X size={16} /></button>
+                          </div>
+                          {(o.receta || []).map((r, ri) => (
+                            <div key={ri} className="flex gap-2 items-center" style={{ fontSize: 12 }}>
+                              <select className="opc-insumo" style={{ ...inputStyle, flex: 2, padding: "6px 8px" }} value={r[0] || ""} onChange={(e) => setO(g.id, o.id, (x) => ({ ...x, receta: x.receta.map((y, j) => j === ri ? [e.target.value, y[1]] : y) }))}>
+                                <option value="">Insumo...</option>
+                                {[...insumos].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "")).map((i) => <option key={i.id} value={i.id}>{i.nombre}</option>)}
+                              </select>
+                              <input className="opc-cant" style={{ ...inputStyle, flex: 1, padding: "6px 8px" }} type="text" inputMode="decimal" placeholder="Porción" value={r[1] ?? ""} onChange={(e) => setO(g.id, o.id, (x) => ({ ...x, receta: x.receta.map((y, j) => j === ri ? [y[0], e.target.value] : y) }))} />
+                              <span style={{ color: C.muted, minWidth: 34 }}>{r[0] ? unidadDe(r[0]) : ""}</span>
+                              <button onClick={() => setO(g.id, o.id, (x) => ({ ...x, receta: x.receta.filter((_, j) => j !== ri) }))} style={{ color: C.muted, background: "none", border: "none", cursor: "pointer" }}><X size={14} /></button>
+                            </div>
+                          ))}
+                          <button onClick={() => setO(g.id, o.id, (x) => ({ ...x, receta: [...(x.receta || []), ["", ""]] }))} className="self-start text-xs font-semibold" style={{ color: "#a0785a", background: "none", border: "none", cursor: "pointer" }}>+ insumo de esta opción</button>
+                        </div>
+                      ))}
+                      <button onClick={() => setG(g.id, (x) => ({ ...x, opciones: [...(x.opciones || []), { id: uid(), nombre: "", receta: [["", ""]] }] }))} className="py-2 rounded-lg text-sm font-semibold" style={{ background: C.base, border: "1px dashed " + C.border, color: C.text }}>+ Agregar opción</button>
+                      <div style={{ fontWeight: 800, fontSize: 13, marginTop: 6 }}>Platos que usan esta lista ({Object.values(ge.asignacion).filter((x) => x === g.id).length})</div>
+                      <input style={inputStyle} placeholder="Filtrar platos por nombre o categoría..." value={ge.filtro} onChange={(e) => setGrpEdit((x) => ({ ...x, filtro: e.target.value }))} />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1" style={{ maxHeight: 260, overflowY: "auto" }}>
+                        {prods.map((p) => { const asig = ge.asignacion[p.id]; const otra = asig && asig !== g.id ? ge.grupos.find((y) => y.id === asig) : null; return (
+                          <label key={p.id} className="flex items-center gap-2 px-2 py-1.5 rounded-lg" style={{ background: asig === g.id ? "#a0785a1f" : C.base, fontSize: 13, cursor: "pointer" }}>
+                            <input type="checkbox" className="plato-asig" data-pid={p.id} checked={asig === g.id} onChange={(e) => setGrpEdit((x) => { const a = { ...x.asignacion }; if (e.target.checked) a[p.id] = g.id; else delete a[p.id]; return { ...x, asignacion: a }; })} />
+                            <span style={{ flex: 1 }}>{p.nombre} <span style={{ color: C.muted, fontSize: 11 }}>· {p.cat}</span></span>
+                            {otra && <span style={{ fontSize: 10, color: C.muted }}>usa "{otra.nombre}"</span>}
+                          </label>
+                        ); })}
+                      </div>
+                    </div>
+                  )}
+                  <button onClick={guardar} className="w-full mt-4 py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff" }}>Guardar</button>
+                </div>
+              </div>
+              ); })()}
             {configModal === "sistema" && (
               <div onMouseDown={cerrarSiFondo(() => setConfigModal(null))} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.7)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
                 <div onClick={(e) => e.stopPropagation()} className="w-full max-w-2xl rounded-xl p-5 max-h-[90vh] overflow-y-auto" style={{ background: C.raised, border: "1px solid " + C.border }}>
@@ -4417,6 +4510,19 @@ const cancelarDelivery = (d) => {
           </div>
         </div>); })()}
 
+      {showOpciones && (() => { const g = grupoDeProducto(showOpciones.pid); const p = prodById[showOpciones.pid] || {}; if (!g) return null; const toggle = (oid) => setShowOpciones((x) => ({ ...x, sel: x.sel.includes(oid) ? x.sel.filter((y) => y !== oid) : [...x.sel, oid] })); return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,.6)" }} onClick={() => setShowOpciones(null)}>
+          <div className="w-full max-w-md rounded-xl p-5" style={{ background: C.raised2, border: "1px solid " + C.border }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-1"><h3 style={{ fontWeight: 800, fontSize: 17 }}>{p.nombre}</h3><button onClick={() => setShowOpciones(null)} style={{ color: C.muted }}><X size={18} /></button></div>
+            <div style={{ fontSize: 12, color: C.muted, marginBottom: 10 }}>{g.nombre}: tildá las que pidió (las que quiera).</div>
+            <div className="grid grid-cols-2 gap-2 mb-3">{(g.opciones || []).map((o) => { const on = showOpciones.sel.includes(o.id); return (
+              <button key={o.id} data-oid={o.id} onClick={() => toggle(o.id)} className="opcion-guarn py-3 px-2 rounded-lg text-sm font-bold" style={{ background: on ? "#a0785a" : C.base, color: on ? "#fff" : C.text, border: "2px solid " + (on ? "#a0785a" : C.border) }}>{on ? "✓ " : ""}{o.nombre}</button>
+            ); })}</div>
+            <input style={{ ...inputStyle, marginBottom: 10 }} placeholder="Nota para cocina (opcional)" value={showOpciones.nota} onChange={(e) => setShowOpciones((x) => ({ ...x, nota: e.target.value }))} />
+            <button onClick={agregarConOpciones} className="w-full py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff" }}>Agregar{showOpciones.sel.length ? " con " + showOpciones.sel.length + (showOpciones.sel.length > 1 ? " guarniciones" : " guarnición") : " sin guarnición"}</button>
+          </div>
+        </div>
+      ); })()}
       {showEspecial && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,.6)" }} onClick={() => setShowEspecial(null)}>
           <div className="w-full max-w-sm rounded-xl p-5" style={{ background: C.raised2, border: "1px solid " + C.border }} onClick={(e) => e.stopPropagation()}>
