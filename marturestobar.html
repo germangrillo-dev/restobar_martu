@@ -632,6 +632,10 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     return nueva;
   };
   // Pagos a cuenta de una mesa: se agrupan por medio de pago y se registran como venta recien al cerrar la mesa
+  // Mozo de la mesa: el primer usuario con rol mozo que le carga algo
+  const conMozo = (m) => (usuario && usuario.rol === "mozo" && m && !m.mozo) ? { ...m, mozo: usuario.nombre } : m;
+  const mozoDe = (id) => ((mesas[id] || {}).mozo) || "";
+  const marcaCobro = (id) => "m" + id + "-" + hoy() + "-" + hora();
   const movsDePagosACuenta = (id, pagos, sufijo) => {
     const grupos = {};
     (pagos || []).forEach((pg) => {
@@ -642,7 +646,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
       if (pg.ref) g.refs.push(pg.ref);
       (pg.items || []).forEach((it) => g.items.push(it));
     });
-    return Object.entries(grupos).filter(([, g]) => g.monto > 0).map(([met, g]) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + id + " — " + (sufijo ? sufijo + " (" + met + ")" : met), monto: Math.round((g.monto + g.recargo) * 100) / 100, ...(g.recargo ? { recargo: g.recargo } : {}), metodo: met, ref: g.refs.join(" / "), comision: g.comision || 0, hora: hora(), comprobante: "PARC", items: g.recargo ? [...g.items, { nombre: "Recargo pago con tarjeta/QR", cant: 1, precio: g.recargo }] : g.items }));
+    return Object.entries(grupos).filter(([, g]) => g.monto > 0).map(([met, g]) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + id + " — " + (sufijo ? sufijo + " (" + met + ")" : met), monto: Math.round((g.monto + g.recargo) * 100) / 100, ...(g.recargo ? { recargo: g.recargo } : {}), metodo: met, ref: g.refs.join(" / "), comision: g.comision || 0, mozo: mozoDe(id), cobro: marcaCobro(id), hora: hora(), comprobante: "PARC", items: g.recargo ? [...g.items, { nombre: "Recargo pago con tarjeta/QR", cant: 1, precio: g.recargo }] : g.items }));
   };
   const totalPagosACuenta = (m) => Math.round(((m && m.pagosPend) || []).reduce((a, pg) => a + (Number(pg.monto) || 0), 0) * 100) / 100;
   const confirmarPagoParcial = () => {
@@ -799,7 +803,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     const ts = Date.now();
     const pagado = Math.round(((Number(d.pagado) || 0) + (Number(o.pagado) || 0)) * 100) / 100;
     const pagosPend = unir(d.pagosPend, o.pagosPend);
-    const nuevoD = { ...d, cobradaTs: ts, lineas, enviado: unir(d.enviado, o.enviado), despachado: unir(d.despachado, o.despachado), bebidas: unir(d.bebidas, o.bebidas), datos: juntar ? (d.datos || datosO) : datosO };
+    const nuevoD = { ...d, ...((d.mozo || o.mozo) ? { mozo: d.mozo || o.mozo } : {}), cobradaTs: ts, lineas, enviado: unir(d.enviado, o.enviado), despachado: unir(d.despachado, o.despachado), bebidas: unir(d.bebidas, o.bebidas), datos: juntar ? (d.datos || datosO) : datosO };
     if (pagado > 0) nuevoD.pagado = pagado; else delete nuevoD.pagado;
     if (pagosPend.length) nuevoD.pagosPend = pagosPend; else delete nuevoD.pagosPend;
     const nuevoO = { cobradaTs: ts, lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } };
@@ -824,7 +828,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
         let nb;
         if (i >= 0) { nb = [...bev]; nb[i] = { ...nb[i], cant: nb[i].cant + 1 }; }
         else nb = [...bev, { lid: uid(), pid, cant: 1, nota: "" }];
-        const nm = { ...ms, [orden.mesaId]: { ...ms[orden.mesaId], bebidas: nb } };
+        const nm = { ...ms, [orden.mesaId]: { ...conMozo(ms[orden.mesaId]), bebidas: nb } };
         postMesas(nm);
         setToast({ tipo: "ok", texto: "Bebida guardada en la mesa." });
         return nm;
@@ -850,7 +854,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     const linea = { lid: uid(), pid: "esp-" + uid(), cant: cnt, nota: String(esp.nota || "").trim(), especial: true, nombre, precio, cat: esp.bebida ? "Bebidas" : "Especiales" };
     if (orden.tipo === "mesa" && esp.bebida) {
       markMesaDirty(orden.mesaId);
-      setMesas((ms) => { const nm = { ...ms, [orden.mesaId]: { ...ms[orden.mesaId], bebidas: [...(ms[orden.mesaId].bebidas || []), linea] } }; postMesas(nm); return nm; });
+      setMesas((ms) => { const nm = { ...ms, [orden.mesaId]: { ...conMozo(ms[orden.mesaId]), bebidas: [...(ms[orden.mesaId].bebidas || []), linea] } }; postMesas(nm); return nm; });
     } else {
       setOrden((o) => ({ ...o, lineas: [...o.lineas, linea] }));
     }
@@ -877,7 +881,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     const itemsTicket = orden.lineas.map((l) => ({ pid: l.pid, cat: prodById[l.pid]?.cat, nombre: prodById[l.pid].nombre, cant: l.cant, precio: prodById[l.pid].precio, nota: l.nota }));
     const total = sumLin(orden.lineas);
     const comanda = { tipo: orden.tipo, mesaId: orden.mesaId, ...orden.datos, hora: hora(), total, items: itemsTicket };
-    if (orden.tipo === "mesa") { markMesaDirty(orden.mesaId); setMesas((ms) => { const nm = { ...ms, [orden.mesaId]: { ...ms[orden.mesaId], lineas: [], enviado: [...(ms[orden.mesaId]?.enviado || []), ...orden.lineas], datos: { ...(ms[orden.mesaId]?.datos || { cliente: "", direccion: "", telefono: "", cuit: "" }), ...orden.datos } } }; postMesas(nm); return nm; }); setOrden((o) => ({ ...o, lineas: [] })); }
+    if (orden.tipo === "mesa") { markMesaDirty(orden.mesaId); setMesas((ms) => { const nm = { ...ms, [orden.mesaId]: { ...conMozo(ms[orden.mesaId]), lineas: [], enviado: [...(ms[orden.mesaId]?.enviado || []), ...orden.lineas], datos: { ...(ms[orden.mesaId]?.datos || { cliente: "", direccion: "", telefono: "", cuit: "" }), ...orden.datos } } }; postMesas(nm); return nm; }); setOrden((o) => ({ ...o, lineas: [] })); }
     else { const delItems = orden.lineas.map((l) => ({ pid: l.pid, nombre: prodById[l.pid]?.nombre || "—", cant: l.cant, precio: prodById[l.pid]?.precio || 0, nota: l.nota })); const nd = { id: uid(), cliente: orden.datos.cliente, direccion: orden.datos.direccion, telefono: orden.datos.telefono, cuit: orden.datos.cuit || "", hora: hora(), fecha: hoy(), total, items: delItems, estado: "cocina" }; setDeliveries((d) => { const nds = [nd, ...d]; postDeliveries(nds); return nds; }); setOrden((o) => ({ ...o, lineas: [], bebidasAComanda: undefined })); setSalonVista("delivery"); setVista("mapa"); }
     const okComanda = await mandarComanda(comanda, orden.tipo === "delivery" ? (orden.bebidasAComanda ?? !!config.enviarBebidas) : undefined);
     if (okComanda && orden.tipo === "delivery") { await imprimirTicket("comanda", lineasDelivery(comanda)); setToast({ tipo: "ok", texto: "Comandas enviadas: cocina + delivery." }); }
@@ -949,7 +953,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     setFacturaXNum((n) => n + 1);
     const clienteMesa = mesas[id]?.datos?.cliente || "";
     const itemsCobro = [...(mesas[id]?.enviado || []), ...(mesas[id]?.lineas || []), ...(mesas[id]?.despachado || []), ...(mesas[id]?.bebidas || [])].map((l) => ({ nombre: prodById[l.pid]?.nombre || l.pid || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio || 0 }));
-    const mov = { id: uid(), tipo: "venta", concepto: "Mesa " + id + (clienteMesa ? " — " + clienteMesa : ""), monto: total, metodo, ref, hora: hora(), comprobante: numComp, items: itemsCobro, ...(recargo ? { recargo } : {}) };
+    const mov = { id: uid(), tipo: "venta", concepto: "Mesa " + id + (clienteMesa ? " — " + clienteMesa : ""), monto: total, metodo, ref, mozo: mozoDe(id), cobro: marcaCobro(id), hora: hora(), comprobante: numComp, items: itemsCobro, ...(recargo ? { recargo } : {}) };
     { const com = comisionDe(metodo, total, cobroNeto); if (com > 0) mov.comision = com; }
     if (afipResult && afipResult.cae) { mov.cae = afipResult.cae; mov.caeVto = afipResult.vencimiento; mov.afipCbte = afipResult.cbteNro; mov.afipTipo = "FC"; }
     const nuevaCaja = { ...caja, movimientos: [...caja.movimientos, mov, ...movsDePagosACuenta(id, mesas[id]?.pagosPend, "pagos a cuenta")] };
@@ -974,7 +978,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     cargoACuenta(clienteId, total, "Mesa " + id + (cli ? " — " + cli.nombre : ""), { items: itemsCC, ...(obs ? { nota: obs } : {}) });
     // Registrar la venta en caja para que quede asentada en el cierre
     const movsACuenta = movsDePagosACuenta(id, mesas[id]?.pagosPend, "pagos a cuenta");
-    const mov = { id: uid(), tipo: "venta", concepto: "Mesa " + id + " — Cuenta corriente" + (cli ? " (" + cli.nombre + ")" : "") + (obs ? " · " + obs : ""), monto: total, metodo: "Cuenta corriente", ref: obs, hora: hora(), comprobante: "CC", items: itemsCC };
+    const mov = { id: uid(), tipo: "venta", mozo: mozoDe(id), cobro: marcaCobro(id), concepto: "Mesa " + id + " — Cuenta corriente" + (cli ? " (" + cli.nombre + ")" : "") + (obs ? " · " + obs : ""), monto: total, metodo: "Cuenta corriente", ref: obs, hora: hora(), comprobante: "CC", items: itemsCC };
     const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), mov, ...movsACuenta] };
     const nuevasMesas = { ...mesas, [id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
     setCaja(nuevaCaja);
@@ -1508,10 +1512,10 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
   const reponer = () => { cambiarStock({ reemplazar: Object.fromEntries(insumos.map((i) => [i.id, i.inicial || 0])) }, "stock reiniciado"); setToast({ tipo: "ok", texto: "Stock reiniciado." }); };
   const login = (u) => {
     if (u.clave) { setLoginUsuario(u); setLoginClave(""); setLoginError(""); return; }
-    setUsuario(u); localStorage.setItem("elmo_usuario", JSON.stringify({ nombre: u.nombre, rol: u.rol })); setCaja((c) => ({ ...c, usuario: u.nombre })); setTab("pedido"); setVista("mapa"); setSalonVista("salon");
+    setUsuario(u); localStorage.setItem("elmo_usuario", JSON.stringify({ nombre: u.nombre, rol: u.rol })); if (u.rol !== "mozo") setCaja((c) => ({ ...c, usuario: u.nombre })); setTab("pedido"); setVista("mapa"); setSalonVista("salon");
   };
   const confirmarLogin = () => {
-    if (loginUsuario.clave === loginClave) { setUsuario(loginUsuario); localStorage.setItem("elmo_usuario", JSON.stringify({ nombre: loginUsuario.nombre, rol: loginUsuario.rol })); setCaja((c) => ({ ...c, usuario: loginUsuario.nombre })); setLoginUsuario(null); setLoginClave(""); setLoginError(""); setTab("pedido"); setVista("mapa"); setSalonVista("salon"); }
+    if (loginUsuario.clave === loginClave) { setUsuario(loginUsuario); localStorage.setItem("elmo_usuario", JSON.stringify({ nombre: loginUsuario.nombre, rol: loginUsuario.rol })); if (loginUsuario.rol !== "mozo") setCaja((c) => ({ ...c, usuario: loginUsuario.nombre })); setLoginUsuario(null); setLoginClave(""); setLoginError(""); setTab("pedido"); setVista("mapa"); setSalonVista("salon"); }
     else { setLoginError("Contraseña incorrecta"); setLoginClave(""); }
   };
   const logout = () => { setUsuario(null); localStorage.removeItem("elmo_usuario"); setOrden(null); setVista("mapa"); };
@@ -1789,7 +1793,7 @@ const cancelarDelivery = (d) => {
           ) : (
             <div>
               <p style={{ color: C.muted, fontSize: 14, marginTop: 4, marginBottom: 12 }}>{esModoAdmin ? "Panel de gestión" : "Elegí con qué usuario entrás"}</p>
-              <div className="flex flex-col gap-3">{usuarios.filter((u) => esModoAdmin ? u.rol === "visor" : true).map((u) => (<button key={u.nombre} onClick={() => login(u)} className="flex items-center gap-3 p-4 rounded-xl text-left" style={{ background: C.raised, border: "1px solid " + C.border }}><div style={{ background: C.raised2, borderRadius: 99, padding: 10, color: C.amber }}>{u.rol === "admin" ? <User size={20} /> : <Lock size={20} />}</div><div><div style={{ fontWeight: 700 }}>{u.nombre}</div><div style={{ color: C.muted, fontSize: 13 }}>{u.rol === "admin" ? "Acceso total" : u.rol === "visor" ? "Solo lectura + precios" : "Solo ventas"}</div></div></button>))}</div>
+              <div className="flex flex-col gap-3">{usuarios.filter((u) => esModoAdmin ? u.rol === "visor" : true).map((u) => (<button key={u.nombre} onClick={() => login(u)} className="flex items-center gap-3 p-4 rounded-xl text-left" style={{ background: C.raised, border: "1px solid " + C.border }}><div style={{ background: C.raised2, borderRadius: 99, padding: 10, color: C.amber }}>{u.rol === "admin" ? <User size={20} /> : <Lock size={20} />}</div><div><div style={{ fontWeight: 700 }}>{u.nombre}</div><div style={{ color: C.muted, fontSize: 13 }}>{u.rol === "admin" ? "Acceso total" : u.rol === "visor" ? "Solo lectura + precios" : u.rol === "mozo" ? "Mozo" : "Solo ventas"}</div></div></button>))}</div>
                   </div>
                 )}
         </div>
@@ -2591,6 +2595,28 @@ const cancelarDelivery = (d) => {
               </>)}
               <div style={{ fontSize: 11, color: C.muted, marginTop: 8 }}>Cuenta las mesas cobradas desde el 25/11/2026 (antes no se guardaba el detalle) y los deliveries. Los importes son a precio de carta.</div>
             </div>
+            <div className="rounded-xl p-4 reporte-mozos" style={{ background: C.raised, border: "1px solid " + C.border }}>
+              <div className="flex items-center gap-2 mb-1"><span style={{ color: C.amber }}><Users size={18} /></span><h3 style={{ fontWeight: 800, fontSize: 17 }}>Ventas por mozo</h3></div>
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 10 }}>Mismo período que el ranking ({rkFiltro.desde.split("-").reverse().join("/")} a {rkFiltro.hasta.split("-").reverse().join("/")}). Cuenta las mesas cobradas que cargó cada mozo con su usuario.</div>
+              {!rkDatos || rkDatos.cargando ? <p style={{ color: C.muted, fontSize: 13 }}>Cargando…</p> : !(rkDatos.mozos || []).length ? <p style={{ color: C.muted, fontSize: 13 }}>No hay ventas de mozos en ese período. Cada mozo tiene que entrar con su usuario (rol "Mozo", en Config → Usuarios) para que sus mesas queden a su nombre.</p> : (
+                <div className="flex flex-col gap-2">{rkDatos.mozos.map((mz) => (
+                  <details key={mz.mozo} className="rounded-lg" style={{ background: C.base, border: "1px solid " + C.border }}>
+                    <summary className="flex items-center gap-3 px-3 py-2" style={{ cursor: "pointer", listStyle: "none" }}>
+                      <span style={{ flex: 1, fontWeight: 800 }}>{mz.mozo}</span>
+                      <span style={{ fontSize: 13, color: C.muted }}>{mz.mesas} mesa{mz.mesas === 1 ? "" : "s"}</span>
+                      <span style={{ fontWeight: 800, minWidth: 110, textAlign: "right" }}>{pesos(mz.total)}</span>
+                    </summary>
+                    <div className="px-3 pb-2 flex flex-col gap-1">{(mz.turnos || []).map((t, i) => (
+                      <div key={i} className="flex items-center gap-3" style={{ fontSize: 12 }}>
+                        <span style={{ flex: 1, color: C.muted }}>{String(t.fecha || "").split("-").reverse().join("/")} · {t.turno || "Turno"}</span>
+                        <span style={{ color: C.muted }}>{t.mesas} mesa{t.mesas === 1 ? "" : "s"}</span>
+                        <span style={{ minWidth: 110, textAlign: "right", fontWeight: 700 }}>{pesos(t.total)}</span>
+                      </div>
+                    ))}</div>
+                  </details>
+                ))}</div>
+              )}
+            </div>
             <div className="rounded-xl p-4" style={{ background: C.raised, border: "1px solid " + C.border }}>
               <div className="flex items-center gap-2 mb-3"><span style={{ color: C.red }}><Package size={18} /></span><h3 style={{ fontWeight: 800, fontSize: 17 }}>Stock bajo</h3></div>
               <div className="flex flex-wrap items-center gap-2 mb-3">
@@ -3196,6 +3222,7 @@ const cancelarDelivery = (d) => {
                         <select style={inputStyle} value={editUsuario.rol} onChange={(e) => setEditUsuario({ ...editUsuario, rol: e.target.value })}>
                           <option value="admin">Admin (acceso total)</option>
                           <option value="cajero">Cajero (solo ventas)</option>
+                          <option value="mozo">Mozo (carga mesas; sus ventas salen en Reportes)</option>
                           <option value="visor">Visor (solo lectura)</option>
                         </select>
                         <div className="flex gap-2">
@@ -3213,6 +3240,7 @@ const cancelarDelivery = (d) => {
                       <select style={inputStyle} value={nuevoUsuario.rol} onChange={(e) => setNuevoUsuario({ ...nuevoUsuario, rol: e.target.value })}>
                         <option value="admin">Admin (acceso total)</option>
                         <option value="cajero">Cajero (solo ventas)</option>
+                          <option value="mozo">Mozo (carga mesas; sus ventas salen en Reportes)</option>
                         <option value="visor">Visor (solo lectura)</option>
                       </select>
                       <button onClick={() => { if (!nuevoUsuario.nombre.trim()) { setToast({ tipo: "error", texto: "Poné un nombre." }); return; } if (!nuevoUsuario.clave.trim()) { setToast({ tipo: "error", texto: "Poné una clave." }); return; } if (usuarios.some(u => u.nombre === nuevoUsuario.nombre.trim())) { setToast({ tipo: "error", texto: "Ya existe un usuario con ese nombre." }); return; } setUsuarios((prev) => [...prev, { nombre: nuevoUsuario.nombre.trim(), rol: nuevoUsuario.rol, clave: nuevoUsuario.clave }]); setNuevoUsuario({ nombre: "", clave: "", rol: "cajero" }); setToast({ tipo: "ok", texto: "Usuario creado." }); }} className="w-full py-2 rounded-lg font-semibold text-sm" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Agregar usuario</button>
@@ -3944,7 +3972,7 @@ const cancelarDelivery = (d) => {
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
         setToast({ tipo: "ok", texto: "Generando factura AFIP..." }); let afipR = null;
         try { const allItems = showCobroModal.itemsCapturados || []; const items = ajustarItems(allItems.map(l => { const p = prodById[l.pid]; return { nombre: p?.nombre || l.pid || "Item", cant: l.cant || 1, precio: p?.precio || 0 }; }), "Mixto", recargoPagos(cobroMixto)); const r = await fetch(serverUrl + "/api/afip/facturar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessToken: config.afipAccessToken, items, cbteTipo: 11, cliente: showCobroModal.clienteData || {} }) }); const d = await r.json(); if (d.ok) { afipR = d; setToast({ tipo: "ok", texto: "Factura AFIP CAE: " + d.cae }); } else { setToast({ tipo: "error", texto: "AFIP: " + d.error }); } } catch { setToast({ tipo: "error", texto: "Error conectando con AFIP" }); }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, mozo: mozoDe(showCobroModal.id), cobro: marcaCobro(showCobroModal.id), monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);
@@ -3955,7 +3983,7 @@ const cancelarDelivery = (d) => {
         if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => { const mm = numDec(p.monto) || 0; const rec = recargoDe(p.metodo, mm); return { metodo: p.metodo, monto: mm, rec, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, mm + rec, p.neto) }; }).filter((p) => p.monto > 0);
         const suma = pagos.reduce((a, p) => a + p.monto, 0);
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, mozo: mozoDe(showCobroModal.id), cobro: marcaCobro(showCobroModal.id), monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);
@@ -3967,7 +3995,7 @@ const cancelarDelivery = (d) => {
         if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => { const mm = numDec(p.monto) || 0; const rec = recargoDe(p.metodo, mm); return { metodo: p.metodo, monto: mm, rec, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, mm + rec, p.neto) }; }).filter((p) => p.monto > 0);
         const suma = pagos.reduce((a, p) => a + p.monto, 0);
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, mozo: mozoDe(showCobroModal.id), cobro: marcaCobro(showCobroModal.id), monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);

@@ -189,6 +189,9 @@ function initDB() {
   try { getDB().exec("ALTER TABLE caja_sesiones ADD COLUMN abierta_ts INTEGER"); } catch {}
   // Productos de cada venta (JSON [{nombre, cant, precio}]) para el ranking de ventas
   try { getDB().exec("ALTER TABLE movimientos ADD COLUMN items TEXT"); } catch {}
+  // Mozo que atendio la mesa y marca del cobro (para contar mesas en el reporte por mozo)
+  try { getDB().exec("ALTER TABLE movimientos ADD COLUMN mozo TEXT DEFAULT ''"); } catch {}
+  try { getDB().exec("ALTER TABLE movimientos ADD COLUMN cobro TEXT DEFAULT ''"); } catch {}
   try { getDB().exec("ALTER TABLE caja_sesiones ADD COLUMN cerrada_ts INTEGER"); } catch {}
   try { getDB().exec("ALTER TABLE facturas ADD COLUMN vence TEXT DEFAULT ''"); } catch {}
   try { getDB().exec("ALTER TABLE factura_items ADD COLUMN subtotal REAL DEFAULT 0"); } catch {}
@@ -356,14 +359,15 @@ function addMovimiento(sesionId, mov) {
   const tsExistente = (existente && Number(existente.editado_ts)) || 0;
   if (tsExistente > (Number(mov.editado_ts) || 0)) return;
   getDB().prepare(
-    "INSERT OR REPLACE INTO movimientos (id, sesion_id, tipo, concepto, monto, metodo, hora, ref, usuario, comprobante, cae, cae_vto, afip_cbte, afip_tipo, editado_ts, cambios, comision, items) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "INSERT OR REPLACE INTO movimientos (id, sesion_id, tipo, concepto, monto, metodo, hora, ref, usuario, comprobante, cae, cae_vto, afip_cbte, afip_tipo, editado_ts, cambios, comision, items, mozo, cobro) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   ).run(
     mov.id, sesionId, mov.tipo, mov.concepto || "", mov.monto, mov.metodo || "",
     mov.hora || "", mov.ref || "", mov.usuario || "", mov.comprobante || "",
     mov.cae || "", mov.caeVto || "", mov.afipCbte || null, mov.afipTipo || "",
     tsExistente || Number(mov.editado_ts) || 0, (existente && existente.cambios) || mov.cambios || "",
     Math.max(0, Number(mov.comision) || 0),
-    Array.isArray(mov.items) && mov.items.length ? JSON.stringify(mov.items.map((i) => ({ nombre: i.nombre, cant: Number(i.cant) || 1, precio: Number(i.precio) || 0 }))) : ((existente && existente.items) || null)
+    Array.isArray(mov.items) && mov.items.length ? JSON.stringify(mov.items.map((i) => ({ nombre: i.nombre, cant: Number(i.cant) || 1, precio: Number(i.precio) || 0 }))) : ((existente && existente.items) || null),
+    String(mov.mozo || (existente && existente.mozo) || ""), String(mov.cobro || (existente && existente.cobro) || "")
   );
 }
 
@@ -449,6 +453,21 @@ function rankingVentas(desde, hasta) {
     }
   } catch {}
   return { ventas, productos: Object.values(acc).sort((x, y) => y.cant - x.cant) };
+}
+// Ventas por mozo: total vendido y mesas atendidas (cada cobro de mesa cuenta una vez), con detalle por turno
+function ventasPorMozo(desde, hasta) {
+  const rows = getDB().prepare("SELECT m.id, m.mozo, m.cobro, m.monto, s.id AS sid, s.fecha, s.turno FROM movimientos m JOIN caja_sesiones s ON s.id = m.sesion_id WHERE m.tipo = 'venta' AND m.mozo IS NOT NULL AND m.mozo != '' AND s.fecha >= ? AND s.fecha <= ?").all(desde || "0000", hasta || "9999");
+  const acc = {};
+  for (const r of rows) {
+    const a = acc[r.mozo] || (acc[r.mozo] = { mozo: r.mozo, total: 0, cobros: new Set(), turnos: {} });
+    const k = r.cobro || r.id;
+    a.total += Number(r.monto) || 0; a.cobros.add(k);
+    const t = a.turnos[r.sid] || (a.turnos[r.sid] = { fecha: r.fecha, turno: r.turno || "", total: 0, cobros: new Set() });
+    t.total += Number(r.monto) || 0; t.cobros.add(k);
+  }
+  return Object.values(acc).map((a) => ({ mozo: a.mozo, total: Math.round(a.total * 100) / 100, mesas: a.cobros.size,
+    turnos: Object.values(a.turnos).map((t) => ({ fecha: t.fecha, turno: t.turno, total: Math.round(t.total * 100) / 100, mesas: t.cobros.size })).sort((x, y) => String(y.fecha).localeCompare(String(x.fecha))) }))
+    .sort((x, y) => y.total - x.total);
 }
 function getSesion(id) { return getDB().prepare("SELECT * FROM caja_sesiones WHERE id = ?").get(id) || null; }
 function getSesionPorFechaTurno(fecha, turno) {
@@ -851,7 +870,7 @@ function closeDB() {
 module.exports = {
   initDB, getDB, closeDB, backupDB,
   getConfig, saveConfig, resetVentas, agregarMovimientosCC, ajustarClientes, ajustarNotas,
-  getUsuarios, saveUsuarios,
+  getUsuarios, saveUsuarios, ventasPorMozo,
   getCaja, createCaja, getDeliveriesArchivo, moverMovimientos, getSesionPorFechaTurno, getSesionEnMomento, getSesion, rankingVentas, ajustarStock, agregarFactura, ajustarPagoFactura, borrarFactura, ajustarCostos, addMovimiento, deleteMovimiento, getMovimientosBorrados, getMovimientoById, getVentasEliminadas, cambiarMedioMovimiento, closeCaja, deleteCajaSession, getHistorialCierres, updateSesionArqueo,
   getFacturaXNum, setFacturaXNum,
   getMesas, saveMesas, saveMesa,

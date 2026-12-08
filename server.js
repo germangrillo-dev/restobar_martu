@@ -936,7 +936,7 @@ app.get("/api/diag/caja-log", (req, res) => {
   } catch (e) { res.status(500).send(e.message); }
 });
 app.get("/api/ranking", (req, res) => {
-  try { res.json({ ok: true, ...db.rankingVentas(String(req.query.desde || ""), String(req.query.hasta || "")) }); }
+  try { const de = String(req.query.desde || ""), ha = String(req.query.hasta || ""); res.json({ ok: true, ...db.rankingVentas(de, ha), mozos: db.ventasPorMozo(de, ha) }); }
   catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 app.post("/api/stock/ajuste", (req, res) => {
