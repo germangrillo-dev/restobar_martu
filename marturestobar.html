@@ -304,6 +304,35 @@ const badgeTecla = { fontSize: 11, fontWeight: 800, color: C.muted, background: 
 const DEV_ID = Math.random().toString(36).slice(2, 10);
 const mesaSinMeta = (v) => { const { _v, _d, ...r } = v || {}; return r; };
 
+// Buscador de insumos (en vez de una lista larga): escribís parte del nombre y elegís
+function BuscaInsumo({ insumos, value, onChange, inputStyle, className, placeholder }) {
+  const nombre = ((insumos || []).find((i) => i.id === value) || {}).nombre || "";
+  const [q, setQ] = React.useState(nombre);
+  const [abierto, setAbierto] = React.useState(false);
+  React.useEffect(() => { setQ(nombre); }, [value, nombre]);
+  const nrm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const lista = abierto ? (insumos || []).filter((i) => !q || q === nombre || nrm(i.nombre).includes(nrm(q))).sort((a, b) => String(a.nombre || "").localeCompare(String(b.nombre || ""))).slice(0, 40) : [];
+  return (
+    <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
+      <input className={className} value={q} placeholder={placeholder || "Buscar insumo..."} style={{ ...(inputStyle || {}), width: "100%" }}
+        onFocus={(e) => { setAbierto(true); try { e.target.select(); } catch {} }}
+        onBlur={() => setTimeout(() => { setAbierto(false); setQ(nombre); }, 150)}
+        onChange={(e) => { setQ(e.target.value); setAbierto(true); }}
+        onKeyDown={(e) => { if (e.key === "Enter" && lista.length) { e.preventDefault(); onChange(lista[0].id); setQ(lista[0].nombre); setAbierto(false); e.target.blur(); } }} />
+      {abierto && lista.length > 0 && (
+        <div className="busca-insumo-lista" style={{ position: "absolute", zIndex: 80, left: 0, right: 0, top: "100%", marginTop: 2, background: "#fff", border: "1px solid #d9cfc4", borderRadius: 8, maxHeight: 220, overflowY: "auto", boxShadow: "0 6px 18px rgba(0,0,0,.15)" }}>
+          {lista.map((i) => (
+            <div key={i.id} onMouseDown={(e) => { e.preventDefault(); onChange(i.id); setQ(i.nombre); setAbierto(false); }} style={{ padding: "7px 10px", cursor: "pointer", fontSize: 13, background: i.id === value ? "#a0785a22" : "transparent", color: "#1a1715" }}>
+              {i.nombre} <span style={{ color: "#8a7f74", fontSize: 11 }}>{i.unidad || ""}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {abierto && lista.length === 0 && q && <div style={{ position: "absolute", zIndex: 80, left: 0, right: 0, top: "100%", marginTop: 2, background: "#fff", border: "1px solid #d9cfc4", borderRadius: 8, padding: "7px 10px", fontSize: 12, color: "#8a7f74" }}>No hay insumos con "{q}"</div>}
+    </div>
+  );
+}
+
 function App() {
   const cargar = (key, def) => { try { const v = localStorage.getItem("elmo_" + key); return v ? JSON.parse(v) : def; } catch { return def; } };
   const mesasRef = React.useRef({}); const deliveriesRef = React.useRef([]);
@@ -606,13 +635,14 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
   const movsDePagosACuenta = (id, pagos, sufijo) => {
     const grupos = {};
     (pagos || []).forEach((pg) => {
-      const g = grupos[pg.metodo] || (grupos[pg.metodo] = { monto: 0, comision: 0, refs: [], items: [] });
+      const g = grupos[pg.metodo] || (grupos[pg.metodo] = { monto: 0, recargo: 0, comision: 0, refs: [], items: [] });
+      g.recargo = Math.round((g.recargo + (Number(pg.recargo) || 0)) * 100) / 100;
       g.comision = Math.round((g.comision + (Number(pg.comision) || 0)) * 100) / 100;
       g.monto = Math.round((g.monto + (Number(pg.monto) || 0)) * 100) / 100;
       if (pg.ref) g.refs.push(pg.ref);
       (pg.items || []).forEach((it) => g.items.push(it));
     });
-    return Object.entries(grupos).filter(([, g]) => g.monto > 0).map(([met, g]) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + id + " — " + (sufijo ? sufijo + " (" + met + ")" : met), monto: g.monto, metodo: met, ref: g.refs.join(" / "), comision: g.comision || 0, hora: hora(), comprobante: "PARC", items: g.items }));
+    return Object.entries(grupos).filter(([, g]) => g.monto > 0).map(([met, g]) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + id + " — " + (sufijo ? sufijo + " (" + met + ")" : met), monto: Math.round((g.monto + g.recargo) * 100) / 100, ...(g.recargo ? { recargo: g.recargo } : {}), metodo: met, ref: g.refs.join(" / "), comision: g.comision || 0, hora: hora(), comprobante: "PARC", items: g.recargo ? [...g.items, { nombre: "Recargo pago con tarjeta/QR", cant: 1, precio: g.recargo }] : g.items }));
   };
   const totalPagosACuenta = (m) => Math.round(((m && m.pagosPend) || []).reduce((a, pg) => a + (Number(pg.monto) || 0), 0) * 100) / 100;
   const confirmarPagoParcial = () => {
@@ -632,7 +662,8 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
       nuevaMesa = { ...m, pagado: Math.round(((Number(m.pagado) || 0) + monto) * 100) / 100 };
     }
     if (monto > saldo + 0.01) { setToast({ tipo: "error", texto: "El pago (" + pesos(monto) + ") supera el saldo de la mesa (" + pesos(saldo) + ")." }); return; }
-    const pago = { monto, metodo: parcialMetodo, ref: parcialMetodo !== "Efectivo" ? parcialRef : "", comision: comisionDe(parcialMetodo, monto, parcialNeto), hora: hora(), items, usuario: usuario ? usuario.nombre : "" };
+    const recP = recargoDe(parcialMetodo, monto);
+    const pago = { monto, ...(recP ? { recargo: recP } : {}), metodo: parcialMetodo, ref: parcialMetodo !== "Efectivo" ? parcialRef : "", comision: comisionDe(parcialMetodo, monto + recP, parcialNeto), hora: hora(), items, usuario: usuario ? usuario.nombre : "" };
     const pagosPend = [...(m.pagosPend || []), pago];
     const quedaSaldo = Math.max(0, saldo - monto);
     markMesaDirty(id);
@@ -648,7 +679,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
       // Pago a cuenta: queda guardado en la mesa, todavia no es una venta
       const nuevasMesas = { ...mesas, [id]: { ...nuevaMesa, pagosPend, cobradaTs: Date.now() } };
       setMesas(nuevasMesas); postMesas(nuevasMesas);
-      setToast({ tipo: "ok", texto: "Pago a cuenta de " + pesos(monto) + " (" + parcialMetodo + "). Saldo de la mesa " + id + ": " + pesos(quedaSaldo) + ". La venta se registra cuando se termina de pagar." });
+      setToast({ tipo: "ok", texto: "Pago a cuenta de " + pesos(monto + recP) + (recP ? " (incluye recargo " + pesos(recP) + ")" : "") + " (" + parcialMetodo + "). Saldo de la mesa " + id + ": " + pesos(quedaSaldo) + ". La venta se registra cuando se termina de pagar." });
     }
     setShowCobroModal(null); setCobroMetodo(null); setParcialSel({}); setParcialMonto(""); setParcialPartes(""); setParcialRef(""); setParcialNeto("");
     setOrden(null); setVista("mapa");
@@ -999,12 +1030,13 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
       } else {
         const numComp = "FAX " + String(facturaXNum).padStart(8, "0");
         setFacturaXNum((n) => n + 1);
-        const mov = { id: movId, tipo: "venta", concepto: "Delivery: " + found.cliente, monto: found.total, metodo: metodoPago || "Efectivo", ref: ref || "", hora: hora(), comprobante: numComp, items: (found.items || []).map((it) => ({ nombre: it.nombre || "Item", cant: it.cant || 1, precio: it.precio || 0 })) };
+        const recDlv = (!(Array.isArray(pagosMixtos) && pagosMixtos.length) && MEDIOS_RECARGO.includes(metodoPago)) ? recargoDe(metodoPago, found.total) : 0;
+        const mov = { id: movId, tipo: "venta", concepto: "Delivery: " + found.cliente, monto: found.total + recDlv, metodo: metodoPago || "Efectivo", ref: ref || "", hora: hora(), comprobante: numComp, items: (found.items || []).map((it) => ({ nombre: it.nombre || "Item", cant: it.cant || 1, precio: it.precio || 0 })), ...(recDlv ? { recargo: recDlv } : {}) };
         { const com = comisionDe(mov.metodo, mov.monto, cobroNeto); if (com > 0) mov.comision = com; }
         if (afipResult && afipResult.cae) { mov.cae = afipResult.cae; mov.caeVto = afipResult.vencimiento; mov.afipCbte = afipResult.cbteNro; mov.afipTipo = "FC"; }
         let movsNuevos = [mov];
         if (Array.isArray(pagosMixtos) && pagosMixtos.length) {
-          movsNuevos = pagosMixtos.map((pg, i) => ({ ...mov, id: i === 0 ? movId : movId + "-" + (i + 1), concepto: "Delivery: " + found.cliente + " — " + pg.metodo, monto: pg.monto, metodo: pg.metodo, ref: pg.ref || "", comision: Number(pg.comision) || 0, comprobante: numComp + " MIX" }));
+          movsNuevos = pagosMixtos.map((pg, i) => ({ ...mov, id: i === 0 ? movId : movId + "-" + (i + 1), concepto: "Delivery: " + found.cliente + " — " + pg.metodo, monto: pg.monto + (Number(pg.rec) || 0), ...(pg.rec ? { recargo: pg.rec } : { recargo: undefined }), metodo: pg.metodo, ref: pg.ref || "", comision: Number(pg.comision) || 0, comprobante: numComp + " MIX" }));
         }
         const nuevaCaja = { ...caja, movimientos: [...movimientos, ...movsNuevos] };
         setCaja(nuevaCaja);
@@ -1048,10 +1080,20 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
   const [cobroRecargoOn, setCobroRecargoOn] = useState(true);
   const MEDIOS_RECARGO = ["Tarjeta débito", "Tarjeta crédito", "Mercado Pago"];
   const recargoDe = (metodo, total) => { const pct = Number(mpEstado && mpEstado.recargoPct) || 0; return (pct > 0 && cobroRecargoOn && MEDIOS_RECARGO.includes(metodo)) ? Math.round((Number(total) || 0) * pct / 100) : 0; };
-  const ajustarItems = (items, metodo) => {
+  // Recargo de un pago dividido: solo sobre la parte que se paga con tarjeta / QR
+  const recargoPagos = (lineas) => (lineas || []).reduce((a, x) => a + recargoDe(x.metodo, numDec(x.monto) || 0), 0);
+  const cajaRecargo = (metodos, base) => {
+    if (!(Number(mpEstado.recargoPct) > 0) || !(metodos || []).some((m) => MEDIOS_RECARGO.includes(m))) return null;
+    return (<div className="rounded-lg p-2" style={{ background: "#fff6e5", border: "1px solid " + C.border, fontSize: 13 }}>
+      <label className="flex items-center gap-2" style={{ fontWeight: 700, cursor: "pointer" }}><input type="checkbox" className="recargo-check" checked={cobroRecargoOn} onChange={(e) => { setCobroRecargoOn(e.target.checked); setMpCobro(null); }} /> Recargo {mpEstado.recargoPct}% por tarjeta / QR</label>
+      {cobroRecargoOn && base != null && <div>Consumo {pesos(base)} + recargo {pesos(recargoDe(metodos[0], base))} = <b>{pesos(base + recargoDe(metodos[0], base))}</b></div>}
+    </div>);
+  };
+  const lineaRecargo = (metodo, monto) => { const r = recargoDe(metodo, monto); return r > 0 ? <div style={{ fontSize: 12, color: "#b7791f" }}>+ recargo {pesos(r)} → se cobra <b>{pesos(monto + r)}</b></div> : null; };
+  const ajustarItems = (items, metodo, recargoExtra) => {
     let out = items || [];
     const tot = out.reduce((a, i) => a + (Number(i.precio) || 0) * (Number(i.cant) || 1), 0);
-    const rec = metodo && metodo !== "Mixto" ? recargoDe(metodo, tot) : 0;
+    const rec = metodo && metodo !== "Mixto" ? recargoDe(metodo, tot) : (Number(recargoExtra) || 0);
     if (rec > 0) out = [...out, { nombre: "Recargo pago con tarjeta/QR (" + (Number(mpEstado.recargoPct) || 0) + "%)", cant: 1, precio: rec }];
     if (factAlm.on) { const n = Math.max(1, parseInt(factAlm.cant, 10) || 1); out = [{ nombre: (factAlm.nombre || "Almuerzo").trim() || "Almuerzo", cant: n, precio: (tot + rec) / n }]; }
     return out;
@@ -3069,10 +3111,7 @@ const cancelarDelivery = (d) => {
                           </div>
                           {(o.receta || []).map((r, ri) => (
                             <div key={ri} className="flex gap-2 items-center" style={{ fontSize: 12 }}>
-                              <select className="opc-insumo" style={{ ...inputStyle, flex: 2, padding: "6px 8px" }} value={r[0] || ""} onChange={(e) => setO(g.id, o.id, (x) => ({ ...x, receta: x.receta.map((y, j) => j === ri ? [e.target.value, y[1]] : y) }))}>
-                                <option value="">Insumo...</option>
-                                {[...insumos].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "")).map((i) => <option key={i.id} value={i.id}>{i.nombre}</option>)}
-                              </select>
+                              <div style={{ flex: 2, display: "flex" }}><BuscaInsumo className="opc-insumo" insumos={insumos} value={r[0] || ""} onChange={(iid) => setO(g.id, o.id, (x) => ({ ...x, receta: x.receta.map((y, j) => j === ri ? [iid, y[1]] : y) }))} inputStyle={{ ...inputStyle, padding: "6px 8px" }} /></div>
                               <input className="opc-cant" style={{ ...inputStyle, flex: 1, padding: "6px 8px" }} type="text" inputMode="decimal" placeholder="Porción" value={r[1] ?? ""} onChange={(e) => setO(g.id, o.id, (x) => ({ ...x, receta: x.receta.map((y, j) => j === ri ? [y[0], e.target.value] : y) }))} />
                               <span style={{ color: C.muted, minWidth: 34 }}>{r[0] ? unidadDe(r[0]) : ""}</span>
                               <button onClick={() => setO(g.id, o.id, (x) => ({ ...x, receta: x.receta.filter((_, j) => j !== ri) }))} style={{ color: C.muted, background: "none", border: "none", cursor: "pointer" }}><X size={14} /></button>
@@ -3781,7 +3820,7 @@ const cancelarDelivery = (d) => {
 <div><label style={lbl}>Imagen del producto (opcional)</label>{abmProd.imagen && <img src={abmProd.imagen} alt="preview" style={{ width: 80, height: 80, objectFit: "cover", borderRadius: 8, marginBottom: 6, border: "1px solid " + C.border }} />}<input type="file" accept="image/*" style={{ display: "none" }} id="prod-img-upload" onChange={(e) => { const f = e.target.files[0]; if (!f) return; const reader = new FileReader(); reader.onload = (ev) => setProdF("imagen", ev.target.result); reader.readAsDataURL(f); }} /><button onClick={() => document.getElementById("prod-img-upload").click()} className="px-3 py-2 rounded-lg text-xs font-semibold" style={{ background: C.base, border: "1px solid " + C.border, color: C.text }}>Subir imagen</button>{abmProd.imagen && <button onClick={() => setProdF("imagen", "")} className="ml-2 px-3 py-2 rounded-lg text-xs font-semibold" style={{ background: C.base, border: "1px solid " + C.red, color: C.red }}>Quitar</button>}</div>
                 <div className="grid grid-cols-2 gap-3"><div><label style={lbl}>Categoría</label><div className="flex gap-1"><select style={{ ...inputStyle, flex: 1 }} value={abmProd.cat} onChange={(e) => { setProdF("cat", e.target.value); }}>{((abmProd.cat && abmProd.cat !== "__new__" && categorias.indexOf(abmProd.cat) < 0) ? [abmProd.cat].concat(categorias) : categorias).map((c) => <option key={c} value={c}>{c}</option>)}<option value="__new__">+ Nueva…</option></select></div></div><div><label style={lbl}>Precio de venta</label><input style={inputStyle} type="text" inputMode="decimal" placeholder="0" value={abmProd.precio} onChange={(e) => setProdF("precio", e.target.value)} /></div></div>
                 {abmProd.cat === "__new__" && <div className="flex gap-2 items-center"><input style={{ ...inputStyle, flex: 1 }} placeholder="Nombre de la nueva categoría" value={abmProd.nuevaCat || ""} onChange={(e) => setProdF("nuevaCat", e.target.value)} /><button onClick={() => { if (!abmProd.nuevaCat?.trim()) return; const c = abmProd.nuevaCat.trim(); if (categorias.includes(c)) { setProdF("cat", c); setProdF("nuevaCat", ""); return; } setCategorias((prev) => { const next = [...prev, c]; fetch(serverUrl + "/api/caja", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: { categorias: next } }) }).catch(() => {}); return next; }); setProdF("cat", c); setProdF("nuevaCat", ""); }} className="px-3 py-2 rounded-lg text-xs font-semibold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Agregar</button></div>}
-                <div><label style={lbl}>Receta (ingredientes)</label><div className="flex flex-col gap-2">{abmProd.receta.map((r) => (<div key={r.rid} className="flex items-center gap-2"><select style={{ ...miniInput, flex: 1 }} value={r.insumoId} onChange={(e) => setIng(r.rid, "insumoId", e.target.value)}><option value="">Insumo…</option>{insumos.map((i) => <option key={i.id} value={i.id}>{i.nombre}</option>)}</select><input style={{ ...miniInput, width: 70 }} type="text" inputMode="decimal" placeholder="cant" value={r.cantidad} onChange={(e) => setIng(r.rid, "cantidad", e.target.value)} /><span style={{ width: 22, color: C.muted, fontSize: 12 }}>{r.insumoId ? unidadDe(r.insumoId) : ""}</span><button onClick={() => delIng(r.rid)} className="w-7 h-7 rounded-md flex items-center justify-center flex-shrink-0" style={{ background: C.base, color: C.muted }}><X size={14} /></button></div>))}</div><button onClick={addIng} className="flex items-center gap-1 mt-2 px-3 py-2 rounded-lg text-sm font-bold" style={{ background: "#ffffff", border: "1px dashed " + C.amber, color: "#1a1715" }}><Plus size={14} /> Agregar ingrediente</button></div>
+                <div><label style={lbl}>Receta (ingredientes)</label><div className="flex flex-col gap-2">{abmProd.receta.map((r) => (<div key={r.rid} className="flex items-center gap-2"><BuscaInsumo className="receta-insumo" insumos={insumos} value={r.insumoId} onChange={(iid) => setIng(r.rid, "insumoId", iid)} inputStyle={miniInput} placeholder="Buscar insumo…" /><input style={{ ...miniInput, width: 70 }} type="text" inputMode="decimal" placeholder="cant" value={r.cantidad} onChange={(e) => setIng(r.rid, "cantidad", e.target.value)} /><span style={{ width: 22, color: C.muted, fontSize: 12 }}>{r.insumoId ? unidadDe(r.insumoId) : ""}</span><button onClick={() => delIng(r.rid)} className="w-7 h-7 rounded-md flex items-center justify-center flex-shrink-0" style={{ background: C.base, color: C.muted }}><X size={14} /></button></div>))}</div><button onClick={addIng} className="flex items-center gap-1 mt-2 px-3 py-2 rounded-lg text-sm font-bold" style={{ background: "#ffffff", border: "1px dashed " + C.amber, color: "#1a1715" }}><Plus size={14} /> Agregar ingrediente</button></div>
                 <div className="flex justify-between items-baseline pt-2" style={{ borderTop: "1px solid " + C.border }}><span style={{ color: C.muted, fontSize: 13 }}>Costo {pesos(costo)} · Ganancia sobre el costo</span><span style={{ fontWeight: 800, color: (mg != null && mg >= 0) ? C.green : C.red }}>{precio ? pesos(precio - costo) : "—"}{mg != null ? " (" + mg + "%)" : ""}</span></div>
                 <div className="flex gap-2"><button onClick={guardarProducto} className="flex-1 flex items-center justify-center gap-2 py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}><CheckCircle2 size={16} /> Guardar</button>{abmProd.id && <button onClick={() => borrarProducto(abmProd.id)} className="px-4 rounded-lg" style={{ background: C.base, color: C.red, border: "1px solid " + C.border }}><Trash2 size={16} /></button>}</div>
               </div>
@@ -3871,15 +3910,18 @@ const cancelarDelivery = (d) => {
       <button key={mm} onClick={() => setParcialMetodo(mm)} className="py-1.5 rounded-lg text-xs font-semibold" style={{ background: parcialMetodo === mm ? C.green : C.base, color: parcialMetodo === mm ? "#fff" : C.text, border: "1px solid " + C.border }}>{mm}</button>
     ))}</div>
     {parcialMetodo !== "Efectivo" && <input style={inputStyle} placeholder="N° comprobante / referencia del pago" value={parcialRef} onChange={(e) => setParcialRef(e.target.value)} />}
-    {campoNeto(parcialMetodo, montoParcial, parcialNeto, setParcialNeto)}
-    <div className="rounded-lg p-2 flex justify-between" style={{ background: C.base, fontSize: 13 }}><span>Paga ahora</span><span style={{ fontWeight: 800 }}>{pesos(montoParcial)}</span></div>
+    {cajaRecargo([parcialMetodo], montoParcial)}
+    {MEDIOS_RECARGO.includes(parcialMetodo) && !parcialRef && montoParcial > 0 && lectorMP(montoParcial + recargoDe(parcialMetodo, montoParcial), "Mesa " + idM + " · pago parcial", (d) => { setParcialRef("MP " + (d.pagoId || "")); const tot = montoParcial + recargoDe(parcialMetodo, montoParcial); if (d.neto != null && d.neto < tot - 0.009) setParcialNeto(String(d.neto)); })}
+    {campoNeto(parcialMetodo, montoParcial + recargoDe(parcialMetodo, montoParcial), parcialNeto, setParcialNeto)}
+    <div className="rounded-lg p-2 flex justify-between" style={{ background: C.base, fontSize: 13 }}><span>Paga ahora</span><span style={{ fontWeight: 800 }}>{pesos(montoParcial + recargoDe(parcialMetodo, montoParcial))}</span></div>
     <div className="rounded-lg p-2 flex justify-between" style={{ background: C.base, fontSize: 13 }}><span>Queda en la mesa</span><span style={{ fontWeight: 800, color: C.muted }}>{pesos(Math.max(0, saldo - montoParcial))}</span></div>
-    <button onClick={confirmarPagoParcial} className="w-full py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Cobrar {pesos(montoParcial)}</button>
+    <button onClick={confirmarPagoParcial} className="w-full py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Cobrar {pesos(montoParcial + recargoDe(parcialMetodo, montoParcial))}</button>
   </div>);
 })()
  : cobroMetodo === "Mixto" ? (
   <div className="flex flex-col gap-3">
     <div style={{ fontSize: 13, color: C.muted, marginBottom: 4 }}>Pagos (deben sumar ${pesos(showCobroModal.total)}):</div>
+    {cajaRecargo(cobroMixto.map((p) => p.metodo), null)}
     {cobroMixto.map((p, idx) => (<React.Fragment key={idx}>
       <div className="flex gap-2 items-center">
         <select style={{ ...inputStyle, flex: 1 }} value={p.metodo} onChange={(e) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, metodo: e.target.value } : x))}>
@@ -3889,42 +3931,43 @@ const cancelarDelivery = (d) => {
         <button onClick={() => setCobroMixto((prev) => prev.filter((_, i) => i !== idx))} className="w-8 h-8 rounded-md flex items-center justify-center" style={{ background: C.base, color: C.red }}><X size={14} /></button>
       </div>
       {p.metodo !== "Efectivo" && <input style={{ ...inputStyle, marginTop: -4 }} placeholder={"N° comprobante / referencia (" + p.metodo + ")"} value={p.ref || ""} onChange={(e) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: e.target.value } : x))} />}
-      {MEDIOS_RECARGO.includes(p.metodo) && !p.ref && lectorMP(numDec(p.monto) || 0, "Mesa " + showCobroModal.id + " · pago " + (idx + 1), (d) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: "MP " + (d.pagoId || ""), ...(d.neto != null && d.neto < (numDec(x.monto) || 0) - 0.009 ? { neto: String(d.neto) } : {}) } : x)))}
-      {campoNeto(p.metodo, numDec(p.monto) || 0, p.neto, (v) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, neto: v } : x)))}
+      {lineaRecargo(p.metodo, numDec(p.monto) || 0)}
+      {MEDIOS_RECARGO.includes(p.metodo) && !p.ref && lectorMP((numDec(p.monto) || 0) + recargoDe(p.metodo, numDec(p.monto) || 0), "Mesa " + showCobroModal.id + " · pago " + (idx + 1), (d) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: "MP " + (d.pagoId || ""), ...(d.neto != null && d.neto < (numDec(x.monto) || 0) - 0.009 ? { neto: String(d.neto) } : {}) } : x)))}
+      {campoNeto(p.metodo, (numDec(p.monto) || 0) + recargoDe(p.metodo, numDec(p.monto) || 0), p.neto, (v) => setCobroMixto((prev) => prev.map((x, i) => i === idx ? { ...x, neto: v } : x)))}
     </React.Fragment>))}
     <button onClick={() => setCobroMixto((prev) => [...prev, { metodo: "Efectivo", monto: "", ref: "" }])} className="w-full py-2 rounded-lg text-sm font-semibold" style={{ background: C.base, border: "1px dashed " + C.border, color: C.muted }}>+ Agregar pago</button>
     <div className="rounded-lg p-2 flex justify-between" style={{ background: C.base, fontSize: 13 }}><span>Total pagado</span><span style={{ fontWeight: 800, color: Math.abs(cobroMixto.reduce((a, p) => a + (numDec(p.monto) || 0), 0) - showCobroModal.total) < 0.01 ? C.green : C.red }}>{dinero(cobroMixto.reduce((a, p) => a + (numDec(p.monto) || 0), 0))}</span></div>
     <div className="flex flex-col gap-2">
       {config.afipAccessToken && <button id="cobro-factura" onClick={async () => {
-        if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => ({ metodo: p.metodo, monto: numDec(p.monto) || 0, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, numDec(p.monto) || 0, p.neto) })).filter((p) => p.monto > 0);
+        if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => { const mm = numDec(p.monto) || 0; const rec = recargoDe(p.metodo, mm); return { metodo: p.metodo, monto: mm, rec, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, mm + rec, p.neto) }; }).filter((p) => p.monto > 0);
         const suma = pagos.reduce((a, p) => a + p.monto, 0);
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
         setToast({ tipo: "ok", texto: "Generando factura AFIP..." }); let afipR = null;
-        try { const allItems = showCobroModal.itemsCapturados || []; const items = ajustarItems(allItems.map(l => { const p = prodById[l.pid]; return { nombre: p?.nombre || l.pid || "Item", cant: l.cant || 1, precio: p?.precio || 0 }; }), "Mixto"); const r = await fetch(serverUrl + "/api/afip/facturar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessToken: config.afipAccessToken, items, cbteTipo: 11, cliente: showCobroModal.clienteData || {} }) }); const d = await r.json(); if (d.ok) { afipR = d; setToast({ tipo: "ok", texto: "Factura AFIP CAE: " + d.cae }); } else { setToast({ tipo: "error", texto: "AFIP: " + d.error }); } } catch { setToast({ tipo: "error", texto: "Error conectando con AFIP" }); }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
+        try { const allItems = showCobroModal.itemsCapturados || []; const items = ajustarItems(allItems.map(l => { const p = prodById[l.pid]; return { nombre: p?.nombre || l.pid || "Item", cant: l.cant || 1, precio: p?.precio || 0 }; }), "Mixto", recargoPagos(cobroMixto)); const r = await fetch(serverUrl + "/api/afip/facturar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessToken: config.afipAccessToken, items, cbteTipo: 11, cliente: showCobroModal.clienteData || {} }) }); const d = await r.json(); if (d.ok) { afipR = d; setToast({ tipo: "ok", texto: "Factura AFIP CAE: " + d.cae }); } else { setToast({ tipo: "error", texto: "AFIP: " + d.error }); } } catch { setToast({ tipo: "error", texto: "Error conectando con AFIP" }); }
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);
         setShowCobroModal(null); setCobroMetodo(null); setCobroMixto([]);
-        setShowComprobanteModal({ id: showCobroModal.id, total: showCobroModal.total, cliente: showCobroModal.cliente || "", clienteData: showCobroModal.clienteData, metodo: "Mixto", afip: afipR, items: ajustarItems((showCobroModal.itemsCapturados || []).map(l => ({ nombre: prodById[l.pid]?.nombre || l.pid || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio || 0 })), "Mixto") });
+        setShowComprobanteModal({ id: showCobroModal.id, total: showCobroModal.total + recargoPagos(cobroMixto), cliente: showCobroModal.cliente || "", clienteData: showCobroModal.clienteData, metodo: "Mixto", afip: afipR, items: ajustarItems((showCobroModal.itemsCapturados || []).map(l => ({ nombre: prodById[l.pid]?.nombre || l.pid || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio || 0 })), "Mixto", recargoPagos(cobroMixto)) });
       }} className="w-full py-3 rounded-lg font-bold flex items-center justify-center gap-2" style={{ background: C.green, color: "#fff" }}><FileText size={16} /> Factura Electrónica <span style={{ fontSize: 11, opacity: .8 }}>(F10)</span></button>}
       <button id="cobro-remito" onClick={async () => {
-        if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => ({ metodo: p.metodo, monto: numDec(p.monto) || 0, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, numDec(p.monto) || 0, p.neto) })).filter((p) => p.monto > 0);
+        if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => { const mm = numDec(p.monto) || 0; const rec = recargoDe(p.metodo, mm); return { metodo: p.metodo, monto: mm, rec, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, mm + rec, p.neto) }; }).filter((p) => p.monto > 0);
         const suma = pagos.reduce((a, p) => a + p.monto, 0);
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);
         setShowCobroModal(null); setCobroMetodo(null); setCobroMixto([]);
-        const comp = { id: showCobroModal.id, total: showCobroModal.total, cliente: showCobroModal.cliente || "", clienteData: showCobroModal.clienteData, metodo: "Mixto", afip: null, items: ajustarItems((showCobroModal.itemsCapturados || []).map(l => ({ nombre: prodById[l.pid]?.nombre || l.pid || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio || 0 })), "Mixto") };
+        const comp = { id: showCobroModal.id, total: showCobroModal.total + recargoPagos(cobroMixto), cliente: showCobroModal.cliente || "", clienteData: showCobroModal.clienteData, metodo: "Mixto", afip: null, items: ajustarItems((showCobroModal.itemsCapturados || []).map(l => ({ nombre: prodById[l.pid]?.nombre || l.pid || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio || 0 })), "Mixto", recargoPagos(cobroMixto)) };
         imprimirTicket("facturacion", await conLogo(lineasComprobante(comp)));
       }} className="w-full py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Remito X <span style={{ fontSize: 11, opacity: .8 }}>(F9)</span></button>
       <button id="cobro-sinticket" onClick={() => {
-        if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => ({ metodo: p.metodo, monto: numDec(p.monto) || 0, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, numDec(p.monto) || 0, p.neto) })).filter((p) => p.monto > 0);
+        if (!puedeCobrar()) return; const pagos = cobroMixto.map((p) => { const mm = numDec(p.monto) || 0; const rec = recargoDe(p.metodo, mm); return { metodo: p.metodo, monto: mm, rec, ref: p.metodo !== "Efectivo" ? (p.ref || "") : "", comision: comisionDe(p.metodo, mm + rec, p.neto) }; }).filter((p) => p.monto > 0);
         const suma = pagos.reduce((a, p) => a + p.monto, 0);
         if (Math.abs(suma - showCobroModal.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showCobroModal.total) + "." }); return; }
-        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto, metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
+        const movs = pagos.map((p) => ({ id: uid(), tipo: "venta", concepto: "Mesa " + showCobroModal.id + " — " + p.metodo, monto: p.monto + (p.rec || 0), ...(p.rec ? { recargo: p.rec } : {}), metodo: p.metodo, ref: p.ref || "", comision: p.comision || 0, hora: hora(), comprobante: "MIX" })); if (movs[0]) movs[0].items = (showCobroModal.itemsCapturados || []).map((l) => ({ nombre: prodById[l.pid]?.nombre || l.nombre || "Item", cant: l.cant || 1, precio: prodById[l.pid]?.precio ?? l.precio ?? 0 }));
         const nuevaCaja = { ...caja, movimientos: [...(caja.movimientos || []), ...movs, ...movsDePagosACuenta(showCobroModal.id, mesas[showCobroModal.id]?.pagosPend, "pagos a cuenta")] };
         const nuevasMesas = { ...mesas, [showCobroModal.id]: { cobradaTs: Date.now(), lineas: [], enviado: [], despachado: [], bebidas: [], datos: { cliente: "", direccion: "", telefono: "", cuit: "" } } };
         markMesaDirty(showCobroModal.id); setCaja(nuevaCaja); setMesas(nuevasMesas); postMesas(nuevasMesas); postAlServer(nuevaCaja, nuevasMesas, null);
@@ -4062,6 +4105,7 @@ const cancelarDelivery = (d) => {
             ) : showPagoDelivery._metodoSeleccionado === "Mixto" ? (
               <div className="flex flex-col gap-3">
                 <div style={{ fontSize: 13, color: C.muted }}>Pagos (deben sumar {pesos(showPagoDelivery.total)}):</div>
+                {cajaRecargo(delivMixto.map((pg) => pg.metodo), null)}
                 {delivMixto.map((pg, idx) => (
                   <div key={idx} className="flex flex-col gap-1 rounded-lg p-2" style={{ background: C.base }}>
                     <div className="flex gap-2 items-center">
@@ -4072,14 +4116,15 @@ const cancelarDelivery = (d) => {
                       <button onClick={() => setDelivMixto((prev) => prev.filter((_, i) => i !== idx))} className="w-8 h-8 rounded-md flex items-center justify-center" style={{ background: C.raised2, color: C.red }}><X size={14} /></button>
                     </div>
                     {pg.metodo !== "Efectivo" && <input style={inputStyle} placeholder="N° comprobante / referencia del pago" value={pg.ref || ""} onChange={(e) => setDelivMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: e.target.value } : x))} />}
-                    {MEDIOS_RECARGO.includes(pg.metodo) && !pg.ref && lectorMP(numDec(pg.monto) || 0, "Delivery " + (showPagoDelivery.cliente || "") + " · pago " + (idx + 1), (d) => setDelivMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: "MP " + (d.pagoId || ""), ...(d.neto != null && d.neto < (numDec(x.monto) || 0) - 0.009 ? { neto: String(d.neto) } : {}) } : x)))}
-                    {campoNeto(pg.metodo, numDec(pg.monto) || 0, pg.neto, (v) => setDelivMixto((prev) => prev.map((x, i) => i === idx ? { ...x, neto: v } : x)))}
+                    {lineaRecargo(pg.metodo, numDec(pg.monto) || 0)}
+                    {MEDIOS_RECARGO.includes(pg.metodo) && !pg.ref && lectorMP((numDec(pg.monto) || 0) + recargoDe(pg.metodo, numDec(pg.monto) || 0), "Delivery " + (showPagoDelivery.cliente || "") + " · pago " + (idx + 1), (d) => setDelivMixto((prev) => prev.map((x, i) => i === idx ? { ...x, ref: "MP " + (d.pagoId || ""), ...(d.neto != null && d.neto < (numDec(x.monto) || 0) - 0.009 ? { neto: String(d.neto) } : {}) } : x)))}
+                    {campoNeto(pg.metodo, (numDec(pg.monto) || 0) + recargoDe(pg.metodo, numDec(pg.monto) || 0), pg.neto, (v) => setDelivMixto((prev) => prev.map((x, i) => i === idx ? { ...x, neto: v } : x)))}
                   </div>
                 ))}
                 <button onClick={() => setDelivMixto((prev) => [...prev, { metodo: "Efectivo", monto: "", ref: "" }])} className="w-full py-2 rounded-lg text-sm font-semibold" style={{ background: C.base, border: "1px dashed " + C.border, color: C.muted }}>+ Agregar pago</button>
                 <div className="rounded-lg p-2 flex justify-between" style={{ background: C.base, fontSize: 13 }}><span>Total pagado</span><span style={{ fontWeight: 800, color: Math.abs(delivMixto.reduce((a, pg) => a + (numDec(pg.monto) || 0), 0) - showPagoDelivery.total) < 0.01 ? C.green : C.red }}>{dinero(delivMixto.reduce((a, pg) => a + (numDec(pg.monto) || 0), 0))}</span></div>
                 <button id="cobro-sinticket" onClick={() => {
-                  const pagos = delivMixto.map((pg) => ({ metodo: pg.metodo, monto: numDec(pg.monto) || 0, ref: pg.metodo !== "Efectivo" ? (pg.ref || "") : "", comision: comisionDe(pg.metodo, numDec(pg.monto) || 0, pg.neto) })).filter((pg) => pg.monto > 0);
+                  const pagos = delivMixto.map((pg) => { const mm = numDec(pg.monto) || 0; const rec = recargoDe(pg.metodo, mm); return { metodo: pg.metodo, monto: mm, rec, ref: pg.metodo !== "Efectivo" ? (pg.ref || "") : "", comision: comisionDe(pg.metodo, mm + rec, pg.neto) }; }).filter((pg) => pg.monto > 0);
                   const suma = pagos.reduce((a, pg) => a + pg.monto, 0);
                   if (Math.abs(suma - showPagoDelivery.total) > 0.01) { setToast({ tipo: "error", texto: "Los pagos deben sumar " + pesos(showPagoDelivery.total) + "." }); return; }
                   entregarDelivery(showPagoDelivery.id, "Mixto", null, null, pagos);
@@ -4132,12 +4177,13 @@ const cancelarDelivery = (d) => {
               </div>
             ) : (showPagoDelivery._metodoSeleccionado === "Transferencia" || showPagoDelivery._metodoSeleccionado === "Tarjeta crédito" || showPagoDelivery._metodoSeleccionado === "Tarjeta débito" || showPagoDelivery._metodoSeleccionado === "Mercado Pago") ? (
               <div className="flex flex-col gap-3">
-                {showPagoDelivery._metodoSeleccionado !== "Transferencia" && lectorMP(showPagoDelivery.total, "Delivery " + (showPagoDelivery.cliente || ""))}
+                {cajaRecargo([showPagoDelivery._metodoSeleccionado], showPagoDelivery.total)}
+                {showPagoDelivery._metodoSeleccionado !== "Transferencia" && lectorMP(showPagoDelivery.total + recargoDe(showPagoDelivery._metodoSeleccionado, showPagoDelivery.total), "Delivery " + (showPagoDelivery.cliente || ""))}
                 <input autoFocus style={inputStyle} placeholder={showPagoDelivery._metodoSeleccionado === "Transferencia" ? "N° comprobante / operación" : "N° comprobante"} value={cobroRef} onChange={(e) => setCobroRef(e.target.value)} />
-                {campoNeto(showPagoDelivery._metodoSeleccionado, showPagoDelivery.total, cobroNeto, setCobroNeto)}
+                {campoNeto(showPagoDelivery._metodoSeleccionado, showPagoDelivery.total + recargoDe(showPagoDelivery._metodoSeleccionado, showPagoDelivery.total), cobroNeto, setCobroNeto)}
                 <div className="flex flex-col gap-2">
-                  {config.afipAccessToken && <button onClick={async () => { setToast({ tipo: "ok", texto: "Generando factura AFIP..." }); let afipR = null; try { const items = ajustarItems((showPagoDelivery.items || []).map(l => ({ nombre: l.nombre || "Item", cant: l.cant, precio: l.precio || 0 })), null); const r = await fetch(serverUrl + "/api/afip/facturar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessToken: config.afipAccessToken, items, cbteTipo: 11, cliente: { nombre: showPagoDelivery.cliente || "", cuit: showPagoDelivery.cuit || "", direccion: showPagoDelivery.direccion || "", telefono: showPagoDelivery.telefono || "" } }) }); const d = await r.json(); if (d.ok) { afipR = d; setToast({ tipo: "ok", texto: "CAE: " + d.cae }); } else { setToast({ tipo: "error", texto: "AFIP: " + d.error }); } } catch { setToast({ tipo: "error", texto: "Error AFIP" }); } entregarDelivery(showPagoDelivery.id, showPagoDelivery._metodoSeleccionado, cobroRef, afipR); setShowPagoDelivery(null); setCobroRef(""); setShowComprobanteModal({ id: showPagoDelivery.id, total: showPagoDelivery.total, metodo: showPagoDelivery._metodoSeleccionado, telefono: showPagoDelivery.telefono, remitente: showPagoDelivery.remitente || "", cliente: showPagoDelivery.cliente, clienteData: { nombre: showPagoDelivery.cliente || "", cuit: showPagoDelivery.cuit || "", direccion: showPagoDelivery.direccion || "", telefono: showPagoDelivery.telefono || "" }, afip: afipR, items: ajustarItems((showPagoDelivery.items || []).map(l => ({ nombre: l.nombre || "Item", cant: l.cant, precio: l.precio || 0 })), null) }); if (showPagoDelivery.telefono) abrirWA(showPagoDelivery.telefono, "¡Hola " + showPagoDelivery.cliente + "! Tu pedido de " + pesos(showPagoDelivery.total) + " ya fue entregado. ¡Gracias por tu compra!"); }} id="cobro-factura" className="w-full py-3 rounded-lg font-bold flex items-center justify-center gap-2" style={{ background: C.green, color: "#fff" }}><FileText size={16} /> Factura Electrónica <span style={{ fontSize: 11, opacity: .8 }}>(F10)</span></button>}
-                  <button onClick={() => { entregarDelivery(showPagoDelivery.id, showPagoDelivery._metodoSeleccionado, cobroRef, null); setShowPagoDelivery(null); setCobroRef(""); setShowComprobanteModal({ id: showPagoDelivery.id, total: showPagoDelivery.total, metodo: showPagoDelivery._metodoSeleccionado, telefono: showPagoDelivery.telefono, remitente: showPagoDelivery.remitente || "", cliente: showPagoDelivery.cliente, clienteData: { nombre: showPagoDelivery.cliente || "", cuit: showPagoDelivery.cuit || "", direccion: showPagoDelivery.direccion || "", telefono: showPagoDelivery.telefono || "" }, afip: null, items: ajustarItems((showPagoDelivery.items || []).map(l => ({ nombre: l.nombre || "Item", cant: l.cant, precio: l.precio || 0 })), null) }); if (showPagoDelivery.telefono) abrirWA(showPagoDelivery.telefono, "¡Hola " + showPagoDelivery.cliente + "! Tu pedido de " + pesos(showPagoDelivery.total) + " ya fue entregado. ¡Gracias por tu compra!"); }} id="cobro-remito" className="w-full py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Recibo X <span style={{ fontSize: 11, opacity: .8 }}>(F9)</span></button>
+                  {config.afipAccessToken && <button onClick={async () => { setToast({ tipo: "ok", texto: "Generando factura AFIP..." }); let afipR = null; try { const items = ajustarItems((showPagoDelivery.items || []).map(l => ({ nombre: l.nombre || "Item", cant: l.cant, precio: l.precio || 0 })), showPagoDelivery._metodoSeleccionado); const r = await fetch(serverUrl + "/api/afip/facturar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accessToken: config.afipAccessToken, items, cbteTipo: 11, cliente: { nombre: showPagoDelivery.cliente || "", cuit: showPagoDelivery.cuit || "", direccion: showPagoDelivery.direccion || "", telefono: showPagoDelivery.telefono || "" } }) }); const d = await r.json(); if (d.ok) { afipR = d; setToast({ tipo: "ok", texto: "CAE: " + d.cae }); } else { setToast({ tipo: "error", texto: "AFIP: " + d.error }); } } catch { setToast({ tipo: "error", texto: "Error AFIP" }); } entregarDelivery(showPagoDelivery.id, showPagoDelivery._metodoSeleccionado, cobroRef, afipR); setShowPagoDelivery(null); setCobroRef(""); setShowComprobanteModal({ id: showPagoDelivery.id, total: showPagoDelivery.total + recargoDe(showPagoDelivery._metodoSeleccionado, showPagoDelivery.total), metodo: showPagoDelivery._metodoSeleccionado, telefono: showPagoDelivery.telefono, remitente: showPagoDelivery.remitente || "", cliente: showPagoDelivery.cliente, clienteData: { nombre: showPagoDelivery.cliente || "", cuit: showPagoDelivery.cuit || "", direccion: showPagoDelivery.direccion || "", telefono: showPagoDelivery.telefono || "" }, afip: afipR, items: ajustarItems((showPagoDelivery.items || []).map(l => ({ nombre: l.nombre || "Item", cant: l.cant, precio: l.precio || 0 })), showPagoDelivery._metodoSeleccionado) }); if (showPagoDelivery.telefono) abrirWA(showPagoDelivery.telefono, "¡Hola " + showPagoDelivery.cliente + "! Tu pedido de " + pesos(showPagoDelivery.total) + " ya fue entregado. ¡Gracias por tu compra!"); }} id="cobro-factura" className="w-full py-3 rounded-lg font-bold flex items-center justify-center gap-2" style={{ background: C.green, color: "#fff" }}><FileText size={16} /> Factura Electrónica <span style={{ fontSize: 11, opacity: .8 }}>(F10)</span></button>}
+                  <button onClick={() => { entregarDelivery(showPagoDelivery.id, showPagoDelivery._metodoSeleccionado, cobroRef, null); setShowPagoDelivery(null); setCobroRef(""); setShowComprobanteModal({ id: showPagoDelivery.id, total: showPagoDelivery.total + recargoDe(showPagoDelivery._metodoSeleccionado, showPagoDelivery.total), metodo: showPagoDelivery._metodoSeleccionado, telefono: showPagoDelivery.telefono, remitente: showPagoDelivery.remitente || "", cliente: showPagoDelivery.cliente, clienteData: { nombre: showPagoDelivery.cliente || "", cuit: showPagoDelivery.cuit || "", direccion: showPagoDelivery.direccion || "", telefono: showPagoDelivery.telefono || "" }, afip: null, items: ajustarItems((showPagoDelivery.items || []).map(l => ({ nombre: l.nombre || "Item", cant: l.cant, precio: l.precio || 0 })), showPagoDelivery._metodoSeleccionado) }); if (showPagoDelivery.telefono) abrirWA(showPagoDelivery.telefono, "¡Hola " + showPagoDelivery.cliente + "! Tu pedido de " + pesos(showPagoDelivery.total) + " ya fue entregado. ¡Gracias por tu compra!"); }} id="cobro-remito" className="w-full py-3 rounded-lg font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Recibo X <span style={{ fontSize: 11, opacity: .8 }}>(F9)</span></button>
                    <button id="cobro-sinticket" onClick={() => { entregarDelivery(showPagoDelivery.id, showPagoDelivery._metodoSeleccionado, cobroRef, null); setShowPagoDelivery(null); setCobroRef(""); }} className="w-full py-3 rounded-lg font-bold" style={{ background: C.muted2 || "#6b7a8f", color: "#fff" }}>Guardar sin ticket <span style={{ fontSize: 11, opacity: .8 }}>(F7)</span></button>
                 </div>
               </div>
