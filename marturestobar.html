@@ -632,8 +632,8 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     return nueva;
   };
   // Pagos a cuenta de una mesa: se agrupan por medio de pago y se registran como venta recien al cerrar la mesa
-  // Mozo de la mesa: el primer usuario con rol mozo que le carga algo
-  const conMozo = (m) => (usuario && usuario.rol === "mozo" && m && !m.mozo) ? { ...m, mozo: usuario.nombre } : m;
+  // Mozo de la mesa: el primer usuario que le carga algo (cada mozo entra con su usuario)
+  const conMozo = (m) => (usuario && usuario.nombre && usuario.rol !== "visor" && m && !m.mozo) ? { ...m, mozo: usuario.nombre } : m;
   const mozoDe = (id) => ((mesas[id] || {}).mozo) || "";
   const marcaCobro = (id) => "m" + id + "-" + hoy() + "-" + hora();
   const movsDePagosACuenta = (id, pagos, sufijo) => {
@@ -2597,8 +2597,8 @@ const cancelarDelivery = (d) => {
             </div>
             <div className="rounded-xl p-4 reporte-mozos" style={{ background: C.raised, border: "1px solid " + C.border }}>
               <div className="flex items-center gap-2 mb-1"><span style={{ color: C.amber }}><Users size={18} /></span><h3 style={{ fontWeight: 800, fontSize: 17 }}>Ventas por mozo</h3></div>
-              <div style={{ fontSize: 12, color: C.muted, marginBottom: 10 }}>Mismo período que el ranking ({rkFiltro.desde.split("-").reverse().join("/")} a {rkFiltro.hasta.split("-").reverse().join("/")}). Cuenta las mesas cobradas que cargó cada mozo con su usuario.</div>
-              {!rkDatos || rkDatos.cargando ? <p style={{ color: C.muted, fontSize: 13 }}>Cargando…</p> : !(rkDatos.mozos || []).length ? <p style={{ color: C.muted, fontSize: 13 }}>No hay ventas de mozos en ese período. Cada mozo tiene que entrar con su usuario (rol "Mozo", en Config → Usuarios) para que sus mesas queden a su nombre.</p> : (
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 10 }}>Mismo período que el ranking ({rkFiltro.desde.split("-").reverse().join("/")} a {rkFiltro.hasta.split("-").reverse().join("/")}). Cada mesa cuenta para el usuario que le cargó el primer pedido, cobre quien cobre.</div>
+              {!rkDatos || rkDatos.cargando ? <p style={{ color: C.muted, fontSize: 13 }}>Cargando…</p> : !(rkDatos.mozos || []).length ? <p style={{ color: C.muted, fontSize: 13 }}>No hay ventas por mozo en ese período (se registran desde esta actualización).</p> : (
                 <div className="flex flex-col gap-2">{rkDatos.mozos.map((mz) => (
                   <details key={mz.mozo} className="rounded-lg" style={{ background: C.base, border: "1px solid " + C.border }}>
                     <summary className="flex items-center gap-3 px-3 py-2" style={{ cursor: "pointer", listStyle: "none" }}>
