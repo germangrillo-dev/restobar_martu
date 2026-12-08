@@ -311,7 +311,7 @@ function BuscaInsumo({ insumos, value, onChange, inputStyle, className, placehol
   const [abierto, setAbierto] = React.useState(false);
   React.useEffect(() => { setQ(nombre); }, [value, nombre]);
   const nrm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const lista = abierto ? (insumos || []).filter((i) => !q || q === nombre || nrm(i.nombre).includes(nrm(q))).sort((a, b) => String(a.nombre || "").localeCompare(String(b.nombre || ""))).slice(0, 40) : [];
+  const lista = abierto ? (insumos || []).filter((i) => !q || q === nombre || nrm(i.nombre).includes(nrm(q))).sort((a, b) => { const qq = nrm(q); const pa = qq && q !== nombre && nrm(a.nombre).startsWith(qq) ? 0 : 1, pb = qq && q !== nombre && nrm(b.nombre).startsWith(qq) ? 0 : 1; return pa - pb || String(a.nombre || "").localeCompare(String(b.nombre || "")); }).slice(0, 40) : [];
   return (
     <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
       <input className={className} value={q} placeholder={placeholder || "Buscar insumo..."} style={{ ...(inputStyle || {}), width: "100%" }}
