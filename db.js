@@ -173,6 +173,30 @@ function initDB() {
   // Migration: add peso_bulto column if missing
   try { getDB().exec("ALTER TABLE insumos ADD COLUMN peso_bulto REAL DEFAULT 1"); } catch {}
   try { getDB().exec("ALTER TABLE insumos ADD COLUMN categoria TEXT DEFAULT ''"); } catch {}
+  // Una sola vez: categoria inicial de los insumos segun el nombre (solo a los que no tienen)
+  try {
+    const d = getDB();
+    if (!d.prepare("SELECT 1 FROM config WHERE key = 'insumosCategorizados'").get()) {
+      const reglas = [
+        ["Elaborados", /^(ARROZ CON SALSA|FIDEOS CON SALSA|SALSA P\/PASTAS)$/],
+        ["Panadería y pastas", /^PAN |PAN RALLADO|PREPIZZA|RAVIOL|ÑOQUI|FIDEO|TAPA/],
+        ["Carnes", /COSTELETA|FILET DE POLLO|LOMO|MATAMBRE|SUPREMA|PATY|FIAMBRE|CARNE|CERDO|POLLO/],
+        ["Lácteos y huevos", /LECHE|QUESO|HUEVO|CREMA|MANTECA/],
+        ["Verdulería", /^(LECHUGA|TOMATE|CEBOLLA|PAPA|PAPAS|ZANAHORIA|MORRON|AJO|LIMON|ZAPALLO)\b/],
+        ["Almacén", /ACEITUNA|MAYONESA|PURE DE TOMATE|SALSA|OREGANO|PROVENZAL|MANI|DULCE|FLAN|ACEITE|SAL\b|AZUCAR|HARINA|KETCHUP|MOSTAZA/],
+        ["Bebidas", /COCA|FANTA|SPRITE|7UP|PEPSI|MIRINDA|PASO DE LOS TOROS|AQUARIUS|AGUA|SODA|SIFON|GATORADE|CERVEZA|BRAHMA|BRAHAMA|QUILMES|STELLA|VINO|DON VALENTIN|RABIETA|GALICIA|JUGO|FERNET|LEVITE|SCHWEPPES/]
+      ];
+      const upd = d.prepare("UPDATE insumos SET categoria = ? WHERE id = ? AND (categoria IS NULL OR categoria = '')");
+      d.transaction(() => {
+        for (const i of d.prepare("SELECT id, nombre FROM insumos").all()) {
+          const nom = String(i.nombre || "").toUpperCase().trim();
+          const r = reglas.find(([, re]) => re.test(nom));
+          if (r) upd.run(r[0], i.id);
+        }
+        d.prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('insumosCategorizados', 'true')").run();
+      })();
+    }
+  } catch (e) { console.error("categorias de insumos:", e.message); }
 
   // Migration: add cuit column to deliveries if missing
   try { getDB().exec("ALTER TABLE deliveries ADD COLUMN cuit TEXT DEFAULT ''"); } catch {}
