@@ -691,6 +691,16 @@ function saveInsumos(insumos) {
   tx(insumos);
 }
 
+// Guarda/actualiza insumos sin borrar los que no vienen en la lista
+function upsertInsumos(insumos) {
+  const ins = getDB().prepare("INSERT OR REPLACE INTO insumos (id, nombre, unidad, presentacion, min, unidad_compra, factor_compra, peso_bulto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  getDB().transaction((list) => { for (const i of list) ins.run(i.id, i.nombre || "", i.unidad || "g", i.presentacion || "", i.min || 0, i.unidadCompra || "g", i.factorCompra || 1, i.pesoBulto || 1); })(insumos);
+}
+function deleteInsumos(ids) {
+  const del = getDB().prepare("DELETE FROM insumos WHERE id = ?");
+  getDB().transaction((l) => { for (const id of l) del.run(id); })(ids);
+}
+
 // ─── Stock ───
 function getStock(insumoId) {
   if (insumoId) {
@@ -876,7 +886,7 @@ module.exports = {
   getMesas, saveMesas, saveMesa,
   getDeliveries, saveDeliveries, deleteDelivery, getDeliveriesBorrados, archivarDeliveries,
   getProductos, saveProductos,
-  getInsumos, saveInsumos,
+  getInsumos, saveInsumos, upsertInsumos, deleteInsumos,
   getStock, saveStock, updateStock,
   getCostos, saveCostos,
   getProveedores, saveProveedores,

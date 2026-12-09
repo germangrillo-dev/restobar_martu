@@ -79,6 +79,24 @@ if (!PRODUCTOS.length) { PRODUCTOS = DEFAULT_PRODUCTOS; db.saveProductos(PRODUCT
 
 const prodPorRef = Object.fromEntries(PRODUCTOS.map(p => [p.ref, p]));
 const prodPorNombre = Object.fromEntries(PRODUCTOS.map(p => [p.nombre.toLowerCase(), p]));
+// Productos/insumos eliminados ("tumbas"): una pantalla con una lista vieja no los puede volver a crear
+function tumbas(key) { try { const v = db.getConfig()[key]; return new Set(Array.isArray(v) ? v : []); } catch { return new Set(); } }
+function agregarTumbas(key, ids) { const t = tumbas(key); ids.forEach(id => id && t.add(id)); db.saveConfig({ [key]: [...t].slice(-2000) }); }
+function reindexarProductos() {
+  for (const k of Object.keys(prodPorRef)) delete prodPorRef[k];
+  for (const k of Object.keys(prodPorNombre)) delete prodPorNombre[k];
+  Object.assign(prodPorRef, Object.fromEntries(PRODUCTOS.map(p => [p.ref, p])));
+  Object.assign(prodPorNombre, Object.fromEntries(PRODUCTOS.map(p => [(p.nombre || "").toLowerCase(), p])));
+}
+function guardarProductos(guardar, borrar) {
+  if (borrar.length) agregarTumbas("productosBorrados", borrar);
+  const fuera = new Set(borrar);
+  const porId = new Map(PRODUCTOS.filter(p => !fuera.has(p.id)).map(p => [p.id, p]));
+  for (const p of guardar) porId.set(p.id, { ...(porId.get(p.id) || {}), ...p, receta: p.receta || [] });
+  PRODUCTOS = [...porId.values()];
+  db.saveProductos(PRODUCTOS);
+  reindexarProductos();
+}
 const DIR_KEYWORDS = ["calle", "av ", "avenida", "pasaje", "ruta", "bulevar", "esq", "nro", "depto", "piso", "manzana", "barrio", "casa", "km"];
 
 let PUBLIC_URL = db.getConfig().publicUrl || "http://localhost:3456";
@@ -637,14 +655,17 @@ app.post("/api/caja", (req, res) => {
     }
 
     // Insumos
-    if (insumos !== undefined && Array.isArray(insumos) && insumos.length > 0) db.saveInsumos(insumos);
+    // Insumos: se guardan los que vienen (sin borrar los que falten) y nunca se reviven los eliminados
+    if (insumos !== undefined && Array.isArray(insumos) && insumos.length > 0) { const tb = tumbas("insumosBorrados"); db.upsertInsumos(insumos.filter(i => i && !tb.has(i.id))); }
     // El stock ya no se guarda desde aca: cada pantalla mandaba su copia completa y una vieja pisaba a la nueva.
     // Ahora cada cambio va por /api/stock/ajuste (sumar/fijar), que es atomico en el servidor.
     if (costos !== undefined && typeof costos === "object" && Object.keys(costos).length > 0) db.saveCostos(costos);
     if (proveedores !== undefined && Array.isArray(proveedores) && proveedores.length > 0) db.saveProveedores(proveedores);
     if (usuarios !== undefined && Array.isArray(usuarios) && usuarios.length > 0) db.saveUsuarios(usuarios);
     if (facturaXNum !== undefined && typeof facturaXNum === "number" && facturaXNum > (db.getFacturaXNum() || 0)) db.setFacturaXNum(facturaXNum);
-    if (productos !== undefined && Array.isArray(productos) && productos.length > 0) { PRODUCTOS = productos.map(p => ({ ...p, receta: p.receta || [] })); db.saveProductos(PRODUCTOS); Object.assign(prodPorRef, Object.fromEntries(PRODUCTOS.map(p => [p.ref, p]))); Object.assign(prodPorNombre, Object.fromEntries(PRODUCTOS.map(p => [p.nombre.toLowerCase(), p]))); }
+    // Productos: ya no se guardan desde aca (cada pantalla mandaba su lista completa y revivia productos borrados).
+    // Solo se agregan los que el servidor no conoce y no fueron eliminados (pantallas viejas sin recargar).
+    if (productos !== undefined && Array.isArray(productos) && productos.length > 0) { const tb = tumbas("productosBorrados"); const nuevos = productos.filter(p => p && p.id && !tb.has(p.id) && !PRODUCTOS.some(x => x.id === p.id)); if (nuevos.length) guardarProductos(nuevos, []); }
 
     res.json({ ok: true, sinCaja });
   } catch (e) {
@@ -1007,12 +1028,28 @@ app.post("/api/facturas", (req, res) => {
 app.get("/api/productos", (req, res) => {
   res.json(PRODUCTOS);
 });
+// Lista completa (pantallas viejas): solo agrega/actualiza, no borra lo que falte ni revive eliminados
 app.put("/api/productos", (req, res) => {
   if (!Array.isArray(req.body)) return res.status(400).json({ ok: false, error: "se espera un array" });
-  PRODUCTOS = req.body.map(p => ({ ...p, receta: p.receta || [] }));
-  db.saveProductos(PRODUCTOS);
-  Object.assign(prodPorRef, Object.fromEntries(PRODUCTOS.map(p => [p.ref, p])));
-  Object.assign(prodPorNombre, Object.fromEntries(PRODUCTOS.map(p => [p.nombre.toLowerCase(), p])));
+  const tb = tumbas("productosBorrados");
+  guardarProductos(req.body.filter(p => p && p.id && !tb.has(p.id)), []);
+  res.json({ ok: true });
+});
+// Cambios de a uno: { guardar: [productos], borrar: [ids] }
+app.post("/api/productos/cambios", (req, res) => {
+  const { guardar = [], borrar = [], revivir } = req.body || {};
+  if (!Array.isArray(guardar) || !Array.isArray(borrar)) return res.status(400).json({ ok: false, error: "formato invalido" });
+  // Restaurar un respaldo: lo que viene en la lista vuelve a valer aunque se haya borrado antes
+  if (revivir) { const t = tumbas("productosBorrados"); guardar.forEach(p => p && t.delete(p.id)); db.saveConfig({ productosBorrados: [...t] }); }
+  const tb = tumbas("productosBorrados");
+  guardarProductos(guardar.filter(p => p && p.id && !tb.has(p.id)), borrar);
+  res.json({ ok: true });
+});
+app.post("/api/insumos/borrar", (req, res) => {
+  const ids = (req.body && req.body.ids) || [];
+  if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ ok: false });
+  agregarTumbas("insumosBorrados", ids);
+  db.deleteInsumos(ids);
   res.json({ ok: true });
 });
 

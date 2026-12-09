@@ -375,7 +375,8 @@ function App() {
     if (cajaVal && Array.isArray(cajaVal.movimientos)) cajaVal.movimientos.forEach((m) => { if (m && !m.ts) m.ts = Date.now(); });
     const mesasLimpias = mesasVal ? Object.fromEntries(Object.entries(mesasVal).filter(([id]) => !dirtyMesasRef.current.has(id))) : mesasVal;
     // Las mesas ya no viajan aca (cada pantalla mandaba su copia de TODAS las mesas y podia pisar pedidos de otra): van solo por /api/mesas
-    const payload = { caja: cajaVal, historialCierres, orden, config: configLiviano, facturaXNum, productos };
+    // Los productos ya no viajan aca: cada cambio va por /api/productos/cambios (una lista vieja revivia productos borrados)
+    const payload = { caja: cajaVal, historialCierres, orden, config: configLiviano, facturaXNum };
     // Catalogos: solo se mandan si esta pantalla los cambio (si son iguales a lo ultimo del servidor, no se reenvian)
     const cat = { insumos, costos, proveedores, usuarios };
     for (const [k, v] of Object.entries(cat)) { if (JSON.stringify(v) !== ultimoServidorRef.current[k]) payload[k] = v; }
@@ -1319,7 +1320,7 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
     else { const id = uid(); setInsumos((xs) => [...xs, { id, nombre: abmIns.nombre, unidad: abmIns.unidad, presentacion: abmIns.presentacion, inicial: saF, min: mn, unidadCompra: uc, pesoBulto: pb, factorCompra: fc }]); cambiarStock({ fijar: { [id]: saF } }, "insumo nuevo"); cambiarCostos({ [id]: costoF }); }
     abmInsCerroPor.current = "guardar"; setAbmIns(null); setToast({ tipo: "ok", texto: aviso });
   };
-  const borrarInsumo = (id) => { setInsumos((xs) => xs.filter((i) => i.id !== id)); cambiarStock({ borrar: [id] }, "insumo eliminado"); setToast({ tipo: "ok", texto: "Insumo eliminado." }); };
+  const borrarInsumo = (id) => { setInsumos((xs) => xs.filter((i) => i.id !== id)); fetch(serverUrl + "/api/insumos/borrar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [id] }) }).catch(() => {}); cambiarStock({ borrar: [id] }, "insumo eliminado"); setToast({ tipo: "ok", texto: "Insumo eliminado." }); };
   // Cuenta corriente helpers
   const ccEntries = (config.cuentaCorriente || []);
   const ccDeCliente = (clienteId) => ccEntries.filter((e) => e.clienteId === clienteId).sort((a, b) => (a.fecha || "").localeCompare(b.fecha || "") || (a.id || "").localeCompare(b.id || ""));
@@ -1398,24 +1399,36 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
   const addIng = () => setAbmProd((p) => ({ ...p, receta: [...p.receta, { rid: uid(), insumoId: "", cantidad: "" }] }));
   const delIng = (rid) => setAbmProd((p) => ({ ...p, receta: p.receta.filter((r) => r.rid !== rid) }));
   const recetaActual = () => (abmProd ? abmProd.receta.filter((r) => r.insumoId && (numDec(r.cantidad) || 0) > 0).map((r) => [r.insumoId, numDec(r.cantidad)]) : []);
-  const syncProductosAlServer = (ps) => {
-    const paraServer = ps.map(p => ({ id: p.id, ref: p.ref, nombre: p.nombre, cat: p.cat, precio: p.precio, receta: p.receta || [], imagen: p.imagen || "" }));
-    fetch(serverUrl + "/api/productos", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(paraServer) }).catch(() => { try { setToast({ tipo: "error", texto: "Error al sincronizar productos con el servidor." }); } catch {} });
+  // Manda al servidor solo lo que cambio (productos nuevos/editados y los borrados), comparando la lista nueva con la anterior
+  const prodTocadosRef = React.useRef({});
+  const syncProductosAlServer = (nps, prev, revivir) => {
+    const limpio = (p) => ({ id: p.id, ref: p.ref, nombre: p.nombre, cat: p.cat, precio: p.precio, receta: p.receta || [], imagen: p.imagen || "" });
+    const antes = Object.fromEntries((prev || []).map((p) => [p.id, JSON.stringify(limpio(p))]));
+    const guardar = nps.filter((p) => antes[p.id] !== JSON.stringify(limpio(p))).map(limpio);
+    const ids = new Set(nps.map((p) => p.id));
+    const borrar = (prev || []).filter((p) => !ids.has(p.id)).map((p) => p.id);
+    if (!guardar.length && !borrar.length) return;
+    const ahora = Date.now();
+    guardar.forEach((p) => { prodTocadosRef.current[p.id] = { t: ahora, borrado: false }; });
+    borrar.forEach((id) => { prodTocadosRef.current[id] = { t: ahora, borrado: true }; });
+    fetch(serverUrl + "/api/productos/cambios", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ guardar, borrar, revivir: !!revivir }) })
+      .then((r) => { if (!r.ok) throw new Error(); const t = Date.now(); [...guardar.map((p) => p.id), ...borrar].forEach((id) => { if (prodTocadosRef.current[id]) prodTocadosRef.current[id].t = t; }); })
+      .catch(() => { try { setToast({ tipo: "error", texto: "Error al sincronizar productos con el servidor." }); } catch {} });
   };
   const guardarProducto = () => {
     if (!abmProd.nombre.trim()) { setToast({ tipo: "error", texto: "El nombre del producto es obligatorio." }); return; }
     const precio = numDec(abmProd.precio) || 0, receta = recetaActual();
-    if (abmProd.id) { setProductos((ps) => { const nps = ps.map((p) => p.id === abmProd.id ? { ...p, nombre: abmProd.nombre, cat: abmProd.cat, precio, receta, imagen: abmProd.imagen || "" } : p); syncProductosAlServer(nps); return nps; }); }
-    else { setProductos((ps) => { const maxRef = Math.max(0, ...ps.map(p => p.ref || 0)); const nps = [...ps, { id: uid(), ref: maxRef + 1, nombre: abmProd.nombre, cat: abmProd.cat, precio, receta, imagen: abmProd.imagen || "" }]; syncProductosAlServer(nps); return nps; }); }
+    if (abmProd.id) { setProductos((ps) => { const nps = ps.map((p) => p.id === abmProd.id ? { ...p, nombre: abmProd.nombre, cat: abmProd.cat, precio, receta, imagen: abmProd.imagen || "" } : p); syncProductosAlServer(nps, ps); return nps; }); }
+    else { setProductos((ps) => { const maxRef = Math.max(0, ...ps.map(p => p.ref || 0)); const nps = [...ps, { id: uid(), ref: maxRef + 1, nombre: abmProd.nombre, cat: abmProd.cat, precio, receta, imagen: abmProd.imagen || "" }]; syncProductosAlServer(nps, ps); return nps; }); }
     setAbmProd(null); setToast({ tipo: "ok", texto: "Producto guardado." });
   };
-  const borrarProducto = (id) => { setProductos((ps) => { const nps = ps.filter((p) => p.id !== id); syncProductosAlServer(nps); return nps; }); setAbmProd(null); setToast({ tipo: "ok", texto: "Producto eliminado." }); };
+  const borrarProducto = (id) => { setProductos((ps) => { const nps = ps.filter((p) => p.id !== id); syncProductosAlServer(nps, ps); return nps; }); setAbmProd(null); setToast({ tipo: "ok", texto: "Producto eliminado." }); };
   const precioPorMargen = (costo, mg) => { const m = numDec(mg); if (!isFinite(m) || !(costo > 0)) return null; const bruto = costo * (1 + m / 100); if (!isFinite(bruto) || bruto <= 0) return null; return bruto >= 1000 ? Math.round(bruto / 50) * 50 : Math.max(1, Math.round(bruto)); };
   const prodsDelInsumo = (iid) => productos.filter(p => (p.receta || []).some(([x]) => x === iid)).sort((a, b) => ((String(a.cat).toLowerCase() === "bebidas" ? 0 : 1) - (String(b.cat).toLowerCase() === "bebidas" ? 0 : 1)));
   const margenActual = (p, costo) => { const v = margenPor[p.id]; if (v != null && v !== "") return v; return (costo > 0 && p.precio > 0) ? String(Math.max(0, Math.round((p.precio / costo - 1) * 100))) : ""; };
   const aplicarPrecio = (pid, nuevo) => {
     const pr = productos.find(p => p.id === pid);
-    setProductos((ps) => { const nps = ps.map(p => p.id === pid ? { ...p, precio: nuevo } : p); syncProductosAlServer(nps); return nps; });
+    setProductos((ps) => { const nps = ps.map(p => p.id === pid ? { ...p, precio: nuevo } : p); syncProductosAlServer(nps, ps); return nps; });
     setToast({ tipo: "ok", texto: "Precio de " + (pr ? pr.nombre + ": " + pesos(pr.precio) + " → " : "") + pesos(nuevo) + "." });
   };
 
@@ -1593,8 +1606,12 @@ if (cajaAbierta) { payload.cajaIniciada = true; payload.deliveries = deliveriesV
       setProductos(prev => {
         const map = Object.fromEntries(prev.map(p => [p.id, p]));
         const merged = prods.map(sp => { const lp = map[sp.id]; return lp ? { ...lp, nombre: sp.nombre, cat: sp.cat, precio: sp.precio, receta: sp.receta || [] } : { ...sp, receta: sp.receta || [] }; });
-        const localOnly = prev.filter(lp => !prods.find(sp => sp.id === lp.id));
-        return [...merged, ...localOnly];
+        // Lo que no esta en el servidor se descarta (fue borrado en otra pantalla), salvo lo creado aca hace poco.
+        // Y lo que se borro aca hace poco no se vuelve a mostrar aunque esta lectura haya salido antes del borrado.
+        const ahora = Date.now(), toc = prodTocadosRef.current;
+        for (const id of Object.keys(toc)) if (ahora - toc[id].t > 30000) delete toc[id];
+        const localOnly = prev.filter(lp => !prods.find(sp => sp.id === lp.id) && toc[lp.id] && !toc[lp.id].borrado);
+        return [...merged.filter(p => !(toc[p.id] && toc[p.id].borrado)), ...localOnly];
       });
       setCategorias(prev => {
         const prodCats = [...new Set(prods.map(p => p.cat).filter(Boolean))];
@@ -3474,8 +3491,8 @@ const cancelarDelivery = (d) => {
                     {categorias.map((c) => (
                       <div key={c} className="flex items-center gap-2 p-3 rounded-lg" style={{ background: C.base, border: "1px solid " + C.border }}>
                         <input style={{ ...inputStyle, flex: 1 }} value={editCatCfg[c] !== undefined ? editCatCfg[c] : c} onChange={(e) => setEditCatCfg((prev) => ({ ...prev, [c]: e.target.value }))} />
-                        <button onClick={() => { const nuevo = (editCatCfg[c] !== undefined ? editCatCfg[c] : c).trim(); if (!nuevo || nuevo === c) { setEditCatCfg((prev) => { const n = { ...prev }; delete n[c]; return n; }); return; } if (categorias.includes(nuevo)) { setToast({ tipo: "error", texto: "Ya existe esa categoría." }); return; } const next = categorias.map((x) => x === c ? nuevo : x); setCategorias(next); setProductos((prev) => { const nps = prev.map((p) => p.cat === c ? { ...p, cat: nuevo } : p); syncProductosAlServer(nps); return nps; }); fetch(serverUrl + "/api/caja", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: { categorias: next } }) }).catch(() => {}); setEditCatCfg((prev) => { const n = { ...prev }; delete n[c]; return n; }); setToast({ tipo: "ok", texto: "Categoría renombrada." }); }} className="px-3 py-1.5 rounded-lg text-xs font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Guardar</button>
-                        <button onClick={() => { if (!window.confirm("¿Eliminar la categoría \"" + c + "\"?")) return; const restantes = categorias.filter((x) => x !== c); if (restantes.length === 0) { setToast({ tipo: "error", texto: "Debe quedar al menos una categoría." }); return; } const fallback = restantes[0]; setCategorias(restantes); setProductos((prev) => { const nps = prev.map((p) => p.cat === c ? { ...p, cat: fallback } : p); syncProductosAlServer(nps); return nps; }); fetch(serverUrl + "/api/caja", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: { categorias: restantes } }) }).catch(() => {}); setToast({ tipo: "ok", texto: "Categoría eliminada." }); }} className="px-3 py-1.5 rounded-lg text-xs font-bold" style={{ background: C.base, color: C.red, border: "1px solid " + C.border }}>Eliminar</button>
+                        <button onClick={() => { const nuevo = (editCatCfg[c] !== undefined ? editCatCfg[c] : c).trim(); if (!nuevo || nuevo === c) { setEditCatCfg((prev) => { const n = { ...prev }; delete n[c]; return n; }); return; } if (categorias.includes(nuevo)) { setToast({ tipo: "error", texto: "Ya existe esa categoría." }); return; } const next = categorias.map((x) => x === c ? nuevo : x); setCategorias(next); setProductos((prev) => { const nps = prev.map((p) => p.cat === c ? { ...p, cat: nuevo } : p); syncProductosAlServer(nps, prev); return nps; }); fetch(serverUrl + "/api/caja", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: { categorias: next } }) }).catch(() => {}); setEditCatCfg((prev) => { const n = { ...prev }; delete n[c]; return n; }); setToast({ tipo: "ok", texto: "Categoría renombrada." }); }} className="px-3 py-1.5 rounded-lg text-xs font-bold" style={{ background: "#a0785a", color: "#fff", fontWeight: 700 }}>Guardar</button>
+                        <button onClick={() => { if (!window.confirm("¿Eliminar la categoría \"" + c + "\"?")) return; const restantes = categorias.filter((x) => x !== c); if (restantes.length === 0) { setToast({ tipo: "error", texto: "Debe quedar al menos una categoría." }); return; } const fallback = restantes[0]; setCategorias(restantes); setProductos((prev) => { const nps = prev.map((p) => p.cat === c ? { ...p, cat: fallback } : p); syncProductosAlServer(nps, prev); return nps; }); fetch(serverUrl + "/api/caja", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: { categorias: restantes } }) }).catch(() => {}); setToast({ tipo: "ok", texto: "Categoría eliminada." }); }} className="px-3 py-1.5 rounded-lg text-xs font-bold" style={{ background: C.base, color: C.red, border: "1px solid " + C.border }}>Eliminar</button>
                       </div>
                     ))}
                   </div>
@@ -3494,7 +3511,7 @@ const cancelarDelivery = (d) => {
                     <h3 style={{ fontWeight: 800, fontSize: 15, color: "#000000", marginBottom: 12 }}>Backup de datos</h3>
                     <div className="flex gap-3">
                       <button onClick={() => { const datos = { insumos, stock, costos, productos, proveedores, facturas, mesas, deliveries, caja, historialCierres, config, usuarios }; const blob = new Blob([JSON.stringify(datos, null, 2)], { type: "application/json" }); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = "backup-elmostrador-" + hoy() + ".json"; a.click(); URL.revokeObjectURL(url); setToast({ tipo: "ok", texto: "Backup descargado." }); }} className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-lg font-semibold text-sm" style={{ background: C.raised, border: "1px solid " + C.border, color: C.text }}><Download size={15} /> Exportar</button>
-                      <label className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-lg font-semibold text-sm cursor-pointer" style={{ background: C.raised, border: "1px solid " + C.border, color: C.text }}><Upload size={15} /> Importar<input type="file" accept=".json" style={{ display: "none" }} onChange={(e) => { const f = e.target.files[0]; if (!f) return; const reader = new FileReader(); reader.onload = (ev) => { try { const datos = JSON.parse(ev.target.result); if (datos.insumos) setInsumos(datos.insumos); if (datos.stock) cambiarStock({ reemplazar: datos.stock }, "importar respaldo"); if (datos.costos) setCostos(datos.costos); if (datos.productos) setProductos(datos.productos); if (datos.proveedores) setProveedores(datos.proveedores); if (datos.facturas) setFacturas(datos.facturas); if (datos.caja) setCaja(datos.caja); if (datos.historialCierres) setHistorialCierres(datos.historialCierres); if (datos.config) setConfig(datos.config); if (datos.usuarios) setUsuarios(datos.usuarios); setToast({ tipo: "ok", texto: "Datos importados correctamente." }); } catch { setToast({ tipo: "error", texto: "Archivo inválido." }); } }; reader.readAsText(f); }} /></label>
+                      <label className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-lg font-semibold text-sm cursor-pointer" style={{ background: C.raised, border: "1px solid " + C.border, color: C.text }}><Upload size={15} /> Importar<input type="file" accept=".json" style={{ display: "none" }} onChange={(e) => { const f = e.target.files[0]; if (!f) return; const reader = new FileReader(); reader.onload = (ev) => { try { const datos = JSON.parse(ev.target.result); if (datos.insumos) setInsumos(datos.insumos); if (datos.stock) cambiarStock({ reemplazar: datos.stock }, "importar respaldo"); if (datos.costos) setCostos(datos.costos); if (datos.productos) setProductos((ps) => { syncProductosAlServer(datos.productos, ps, true); return datos.productos; }); if (datos.proveedores) setProveedores(datos.proveedores); if (datos.facturas) setFacturas(datos.facturas); if (datos.caja) setCaja(datos.caja); if (datos.historialCierres) setHistorialCierres(datos.historialCierres); if (datos.config) setConfig(datos.config); if (datos.usuarios) setUsuarios(datos.usuarios); setToast({ tipo: "ok", texto: "Datos importados correctamente." }); } catch { setToast({ tipo: "error", texto: "Archivo inválido." }); } }; reader.readAsText(f); }} /></label>
                     </div>
                     <div style={{ fontSize: 11, color: C.muted, textAlign: "center", marginTop: 6 }}>Exportá todos los datos como archivo JSON. Importá para restaurar.</div>
                     <button onClick={async () => { if (!window.confirm("¿Restaurar datos desde el servidor? Se sobreescribirán los datos locales.")) return; try { const r = await fetch(serverUrl + "/api/caja"); const data = await r.json(); if (data.caja) setCaja(data.caja); if (data.cajaIniciada !== undefined) setCajaIniciada(data.cajaIniciada); if (data.historialCierres) setHistorialCierres(data.historialCierres); if (data.config) setConfig((c) => ({ ...c, ...data.config })); if (data.deliveries) setDeliveries(data.deliveries); if (data.mesas) setMesas(data.mesas); setToast({ tipo: "ok", texto: "Datos restaurados desde el servidor." }); } catch { setToast({ tipo: "error", texto: "No se pudo conectar con el servidor." }); } }} className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg font-semibold text-sm mt-3" style={{ background: C.raised, border: "1px solid " + C.border, color: C.amber }}><RotateCcw size={15} /> Restaurar desde servidor</button>
