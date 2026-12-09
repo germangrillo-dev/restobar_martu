@@ -1491,17 +1491,25 @@ app.get("/api/caja/sesiones", (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Recuperar movimientos de una sesión cerrada reciente si la caja activa está vacía
+// (Se quito la "recuperacion" que al arrancar el servidor pasaba TODOS los movimientos de la ultima caja cerrada
+// a la caja abierta si esta estaba vacia: al actualizar recien abierta la caja, se llevaba las ventas del turno anterior.)
+
+// Arreglo unico 9/12/2026: devolver a la caja del 8/12 Noche las 49 ventas que la recuperacion paso a la del 9/12 Mañana
 try {
-  const activa = db.getCaja();
-  if (activa && (!activa.movimientos || activa.movimientos.length === 0)) {
-    const ultimaCerrada = db.getDB().prepare("SELECT id FROM caja_sesiones WHERE activa = 0 AND (SELECT COUNT(*) FROM movimientos WHERE sesion_id = caja_sesiones.id) > 0 ORDER BY id DESC LIMIT 1").get();
-    if (ultimaCerrada) {
-      db.getDB().prepare("UPDATE movimientos SET sesion_id = ? WHERE sesion_id = ?").run(activa.id, ultimaCerrada.id);
-      console.log("Recovered movements from session " + ultimaCerrada.id + " to active session " + activa.id);
+  const d = db.getDB();
+  if (!d.prepare("SELECT 1 FROM config WHERE key = 'arreglo_caja_0812'").get()) {
+    const noche = d.prepare("SELECT id FROM caja_sesiones WHERE fecha = '2026-12-08' AND turno = 'Noche' ORDER BY id DESC LIMIT 1").get();
+    const manana = d.prepare("SELECT id FROM caja_sesiones WHERE fecha = '2026-12-09' AND turno = 'Mañana' ORDER BY id DESC LIMIT 1").get();
+    let n = 0;
+    if (noche && manana) {
+      const ids = ["dlv-yx8pupb", "svtu0mw", "tl0iwco", "dlv-axzhvii", "dlv-ova3jms", "ug4sil9", "bflaf9n", "dlv-q9nc2ws", "dlv-v5fmiyw", "dlv-v5fmiyw-2", "dlv-wkkamnp", "c5ac3kr", "zlmqogw", "dlv-n5sqnck", "y7u8e3n", "dlv-vj73qr8", "y6p30ev", "dlv-gf3n7bc", "dlv-l6l8opd", "dlv-dxazv0d", "9zf05yy", "yszskds", "dlv-06h8520", "1412gih", "x2ijmt4", "oaduyh4", "1il7yj9", "dlv-9hmmqdr", "dlv-uti3zvn", "jfbbbtg", "ozvqgpf", "uayj2md", "nb43b53", "y2v7sry", "c7anxxc", "tpbqt00", "dlv-wmxyqaz", "6aip33o", "dlv-k1vqwcd", "camzy7i", "dmtv953", "9azmysj", "crgmdq7", "obh2d3m", "pv2dyr5", "say0xzb", "3moyemu", "5h47em6", "5jhfzdq"];
+      const up = d.prepare("UPDATE movimientos SET sesion_id = ? WHERE id = ? AND sesion_id = ?");
+      d.transaction(() => { for (const id of ids) n += up.run(noche.id, id, manana.id).changes; })();
     }
+    d.prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('arreglo_caja_0812', ?)").run(JSON.stringify({ movidos: n, ts: Date.now() }));
+    console.log("[CAJA] Arreglo 8/12: " + n + " movimientos devueltos a la caja 8/12 Noche");
   }
-} catch (e) { console.error("Recovery error:", e.message); }
+} catch (e) { console.error("[CAJA] Arreglo 8/12 error:", e.message); }
 
 app.post("/api/caja/sesion/delete", (req, res) => {
   try {
