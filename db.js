@@ -172,6 +172,7 @@ function initDB() {
 
   // Migration: add peso_bulto column if missing
   try { getDB().exec("ALTER TABLE insumos ADD COLUMN peso_bulto REAL DEFAULT 1"); } catch {}
+  try { getDB().exec("ALTER TABLE insumos ADD COLUMN categoria TEXT DEFAULT ''"); } catch {}
 
   // Migration: add cuit column to deliveries if missing
   try { getDB().exec("ALTER TABLE deliveries ADD COLUMN cuit TEXT DEFAULT ''"); } catch {}
@@ -677,24 +678,24 @@ function getInsumos() {
   return getDB().prepare("SELECT * FROM insumos").all().map(i => ({
     id: i.id, nombre: i.nombre, unidad: i.unidad, presentacion: i.presentacion,
     inicial: getStock(i.id), min: i.min, unidadCompra: i.unidad_compra, factorCompra: i.factor_compra,
-    pesoBulto: i.peso_bulto || 1
+    pesoBulto: i.peso_bulto || 1, categoria: i.categoria || ""
   }));
 }
 
 function saveInsumos(insumos) {
   const del = getDB().prepare("DELETE FROM insumos");
-  const ins = getDB().prepare("INSERT OR REPLACE INTO insumos (id, nombre, unidad, presentacion, min, unidad_compra, factor_compra, peso_bulto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const ins = getDB().prepare("INSERT OR REPLACE INTO insumos (id, nombre, unidad, presentacion, min, unidad_compra, factor_compra, peso_bulto, categoria) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
   const tx = getDB().transaction((list) => {
     del.run();
-    for (const i of list) ins.run(i.id, i.nombre || "", i.unidad || "g", i.presentacion || "", i.min || 0, i.unidadCompra || "g", i.factorCompra || 1, i.pesoBulto || 1);
+    for (const i of list) ins.run(i.id, i.nombre || "", i.unidad || "g", i.presentacion || "", i.min || 0, i.unidadCompra || "g", i.factorCompra || 1, i.pesoBulto || 1, i.categoria || "");
   });
   tx(insumos);
 }
 
 // Guarda/actualiza insumos sin borrar los que no vienen en la lista
 function upsertInsumos(insumos) {
-  const ins = getDB().prepare("INSERT OR REPLACE INTO insumos (id, nombre, unidad, presentacion, min, unidad_compra, factor_compra, peso_bulto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-  getDB().transaction((list) => { for (const i of list) ins.run(i.id, i.nombre || "", i.unidad || "g", i.presentacion || "", i.min || 0, i.unidadCompra || "g", i.factorCompra || 1, i.pesoBulto || 1); })(insumos);
+  const ins = getDB().prepare("INSERT OR REPLACE INTO insumos (id, nombre, unidad, presentacion, min, unidad_compra, factor_compra, peso_bulto, categoria) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  getDB().transaction((list) => { for (const i of list) ins.run(i.id, i.nombre || "", i.unidad || "g", i.presentacion || "", i.min || 0, i.unidadCompra || "g", i.factorCompra || 1, i.pesoBulto || 1, i.categoria || ""); })(insumos);
 }
 function deleteInsumos(ids) {
   const del = getDB().prepare("DELETE FROM insumos WHERE id = ?");
