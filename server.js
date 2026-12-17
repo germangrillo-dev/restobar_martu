@@ -321,8 +321,8 @@ const MENU_TEXTO = () => {
 const SALUDO_WA = (nombre) => {
   const h = Number(new Date().toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: "America/Argentina/Buenos_Aires" })) % 24;
   const saludo = h >= 5 && h < 13 ? "¡Buen día" : h >= 13 && h < 20 ? "¡Buenas tardes" : "¡Buenas noches";
-  const nom = nombre && nombre !== "Cliente" ? " " + nombre : "";
-  return `${saludo}${nom}! 👋\nTe dejamos nuestro menú para que hagas tu pedido:\n${PUBLIC_URL}/menu-delivery.html`;
+  // Sin nombre: el contacto puede no estar agendado o tener un sobrenombre
+  return `${saludo}! 👋\nTe dejamos nuestro menú para que hagas tu pedido:\n${PUBLIC_URL}/menu-delivery.html`;
 };
 
 const parsearPedido = (texto) => {
