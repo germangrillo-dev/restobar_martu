@@ -317,6 +317,14 @@ const MENU_TEXTO = () => {
   return txt;
 };
 
+// Respuesta automatica: solo el saludo segun la hora y el link de la pagina para pedir
+const SALUDO_WA = (nombre) => {
+  const h = Number(new Date().toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: "America/Argentina/Buenos_Aires" })) % 24;
+  const saludo = h >= 5 && h < 13 ? "¡Buen día" : h >= 13 && h < 20 ? "¡Buenas tardes" : "¡Buenas noches";
+  const nom = nombre && nombre !== "Cliente" ? " " + nombre : "";
+  return `${saludo}${nom}! 👋\nTe dejamos nuestro menú para que hagas tu pedido:\n${PUBLIC_URL}/menu-delivery.html`;
+};
+
 const parsearPedido = (texto) => {
   const datos = { cliente: "", direccion: "", telefono: "" };
   const items = [];
@@ -375,6 +383,31 @@ const WA_OPTS = {
   authTimeoutMs: 120000,
 };
 const processedMsgIds = new Set();
+// Menu automatico: una sola vez por cliente cada MENU_WA_HORAS, y nunca si el local le escribio hace poco
+// (antes cualquier respuesta del cliente con "hola", "pedir", "hi"... volvia a disparar el menu)
+const MENU_WA_HORAS = 6;
+const WA_CHARLA_FILE = path.join(__dirname, "data", "wa-charlas.json");
+let waCharlas = {}; // { chatId: { menu: ts ultimo menu enviado, local: ts ultimo mensaje escrito por el local } }
+try { waCharlas = JSON.parse(fs.readFileSync(WA_CHARLA_FILE, "utf-8")) || {}; } catch {}
+function waCharlaMarcar(chatId, campo) {
+  if (!chatId) return;
+  waCharlas[chatId] = { ...(waCharlas[chatId] || {}), [campo]: Date.now() };
+  const limite = Date.now() - 3 * 24 * 3600e3;
+  for (const k of Object.keys(waCharlas)) { const c = waCharlas[k]; if (Math.max(c.menu || 0, c.local || 0) < limite) delete waCharlas[k]; }
+  try { fs.writeFileSync(WA_CHARLA_FILE, JSON.stringify(waCharlas)); } catch {}
+}
+function waPuedeMandarMenu(chatId) {
+  const c = waCharlas[chatId] || {};
+  const ventana = MENU_WA_HORAS * 3600e3;
+  return Date.now() - (c.menu || 0) > ventana && Date.now() - (c.local || 0) > ventana;
+}
+const sinTildes = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+function esSaludo(texto) {
+  const t = sinTildes(texto).toLowerCase().replace(/[^a-z0-9ñ\s]/g, " ").replace(/\s+/g, " ").trim();
+  if (!t || t.length > 40) return false;
+  // Palabras completas (antes "hi" coincidia con "hice", "chico", etc.)
+  return /(^|\s)(hola+|holis|buenas+|buen dia|buenos dias|buenas tardes|buenas noches|hello|hi|menu|carta|quiero pedir|para pedir|hacer un pedido)(\s|$)/.test(t);
+}
 // Estado de WhatsApp visible desde el sistema (Config > WhatsApp): ya no depende de ver la consola
 const waEstado = { estado: "iniciando", qr: "", numero: "", nombre: "", error: "", desde: Date.now(), reintentos: 0 };
 const waSet = (cambios) => { Object.assign(waEstado, cambios, { desde: Date.now() }); };
@@ -440,6 +473,16 @@ function iniciarWhatsApp() {
     waReintentar(10, cerroSesion);
   });
 
+  // Si alguien del local le escribe a un cliente desde el WhatsApp, el bot no le vuelve a mandar el menu
+  client.on("message_create", (msg) => {
+    try {
+      if (!msg.fromMe || !msg.to || msg.to.endsWith("@g.us") || msg.to === "status@broadcast") return;
+      const cuerpo = String(msg.body || "");
+      if (cuerpo.includes("Pedido recibido:") || cuerpo.startsWith("¡Hola ")) return; // respuestas del propio bot
+      waCharlaMarcar(msg.to, "local");
+    } catch {}
+  });
+
   client.on("message", async (msg) => {
     const msgId = msg.id._serialized || msg.id.id || msg.id;
     if (processedMsgIds.has(msgId)) return;
@@ -448,7 +491,7 @@ function iniciarWhatsApp() {
     const msgAge = Date.now() - (msg.timestamp * 1000);
     if (msgAge > 120000) { console.log(`⏭️ Mensaje viejo (${Math.round(msgAge/1000)}s), ignorado`); return; }
     const remitente = msg.from;
-    if (remitente === "status@broadcast" || remitente.endsWith("@newsletter")) return;
+    if (remitente === "status@broadcast" || remitente.endsWith("@newsletter") || remitente.endsWith("@g.us")) return;
     const texto = msg.body.trim().toLowerCase();
     const contacto = await msg.getContact();
     const nombre = contacto.pushname || contacto.name || "Cliente";
@@ -457,15 +500,19 @@ function iniciarWhatsApp() {
     if (remitente.endsWith("@c.us")) telefono = remitente.split("@")[0];
     else if (contacto.number && /^\d{8,13}$/.test(contacto.number)) telefono = contacto.number;
     console.log(`📩 Mensaje de ${nombre} (${telefono}): ${msg.body}`);
-    const saludos = ["hola", "buenas", "buen dia", "buena tarde", "buena noche", "hello", "hi", "menu", "menú", "comer", "pedir"];
-    if (saludos.some(s => texto.includes(s)) && texto.length < 30) {
-      await msg.reply(`¡Hola ${nombre}! 👋\n\n${MENU_TEXTO()}`);
+    if (esSaludo(msg.body)) {
+      if (!waPuedeMandarMenu(remitente)) { console.log(`⏭️ Saludo de ${nombre}: ya se le mando el menu o el local le esta escribiendo, no se repite`); return; }
+      waCharlaMarcar(remitente, "menu");
+      await msg.reply(SALUDO_WA(nombre));
       console.log(`✅ Auto-respuesta enviada a ${nombre}`);
       return;
     }
     const tieneNumeros = /\d+\s*x\s*/.test(texto) || /\d+\s+.+/.test(texto);
     const tieneProducto = PRODUCTOS.some(p => texto.includes(p.nombre.toLowerCase().slice(0, 5)));
-    if (tieneNumeros || tieneProducto) {
+    // Si el local le esta escribiendo a mano a este cliente (ultimas 2 h), no se arma un pedido automatico con su respuesta
+    const charlaLocal = Date.now() - ((waCharlas[remitente] || {}).local || 0) < 2 * 3600e3;
+    // Pedido armado desde el texto del mensaje: apagado salvo que se active (config.waPedidosAuto). Ahora se pide por la pagina.
+    if (getConfig().waPedidosAuto === true && (tieneNumeros || tieneProducto) && !charlaLocal) {
       const res = parsearPedido(msg.body);
       if (res.items.length > 0) {
         const pedido = { id: Date.now().toString(36), remitente, telefono, nombre: res.datos.cliente || nombre, direccion: res.datos.direccion || "", items: res.items, total: 0, hora: new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }), leido: false };
