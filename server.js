@@ -317,12 +317,34 @@ const MENU_TEXTO = () => {
   return txt;
 };
 
-// Respuesta automatica: solo el saludo segun la hora y el link de la pagina para pedir
-const SALUDO_WA = (nombre) => {
+// Respuesta automatica: saludo segun la hora + carta con precios (sin bebidas, que estan en la pagina) + link para pedir
+const CARTA_WA_ORDEN = ["PIZZAS", "MILANESAS", "LOMITOS", "HAMBURGUESAS", "AL PLATO", "PASTAS", "EMPANADAS", "GUARNICIONES", "POSTRES", "AGREGADOS"];
+const CARTA_WA_EMOJI = { PIZZAS: "🍕", MILANESAS: "🥩", LOMITOS: "🥪", HAMBURGUESAS: "🍔", "AL PLATO": "🍽️", PASTAS: "🍝", EMPANADAS: "🥟", GUARNICIONES: "🍟", POSTRES: "🍮", AGREGADOS: "➕", BEBIDAS: "🥤" };
+const precioWA = (n) => "$" + Math.round(Number(n) || 0).toLocaleString("es-AR");
+const CARTA_WA = () => {
+  const cfg = getConfig();
+  const ocultas = new Set((Array.isArray(cfg.waCartaOcultar) ? cfg.waCartaOcultar : ["BEBIDAS"]).map((c) => String(c).toUpperCase()));
+  const cats = [...new Set(PRODUCTOS.map((p) => p.cat))].filter((c) => c && !String(c).startsWith("__") && !ocultas.has(String(c).toUpperCase()));
+  cats.sort((x, y) => { const ix = CARTA_WA_ORDEN.indexOf(String(x).toUpperCase()), iy = CARTA_WA_ORDEN.indexOf(String(y).toUpperCase()); return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy); });
+  let txt = "";
+  for (const cat of cats) {
+    const prods = PRODUCTOS.filter((p) => p.cat === cat && Number(p.precio) > 0);
+    if (!prods.length) continue;
+    txt += `\n${CARTA_WA_EMOJI[String(cat).toUpperCase()] || "▪️"} *${String(cat).toUpperCase()}*\n`;
+    // Primero los enteros y despues las mitades ("1/2 ..."), cada grupo por nombre
+    const esMitad = (p) => /(^|\s)1\/2(\s|$)/.test(p.nombre || "");
+    prods.sort((x, y) => (esMitad(x) - esMitad(y)) || String(x.nombre).localeCompare(String(y.nombre), "es"));
+    for (const p of prods) txt += `• ${String(p.nombre || "").trim().replace(/\s+/g, " ").toUpperCase()} — ${precioWA(p.precio)}\n`;
+  }
+  if (ocultas.has("BEBIDAS") && PRODUCTOS.some((p) => String(p.cat).toUpperCase() === "BEBIDAS")) txt += "\n🥤 *BEBIDAS*: gaseosas, aguas, cervezas y vinos en el link 👇\n";
+  return txt;
+};
+const SALUDO_WA = () => {
   const h = Number(new Date().toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: "America/Argentina/Buenos_Aires" })) % 24;
   const saludo = h >= 5 && h < 13 ? "¡Buen día" : h >= 13 && h < 20 ? "¡Buenas tardes" : "¡Buenas noches";
+  const link = `${PUBLIC_URL}/menu-delivery.html`;
   // Sin nombre: el contacto puede no estar agendado o tener un sobrenombre
-  return `${saludo}! 👋\nTe dejamos nuestro menú para que hagas tu pedido:\n${PUBLIC_URL}/menu-delivery.html`;
+  return `${saludo}! 👋\nTe pasamos nuestra carta 👇\n${CARTA_WA()}\n📲 *Hacé tu pedido acá:*\n${link}`;
 };
 
 const parsearPedido = (texto) => {
@@ -503,7 +525,7 @@ function iniciarWhatsApp() {
     if (esSaludo(msg.body)) {
       if (!waPuedeMandarMenu(remitente)) { console.log(`⏭️ Saludo de ${nombre}: ya se le mando el menu o el local le esta escribiendo, no se repite`); return; }
       waCharlaMarcar(remitente, "menu");
-      await msg.reply(SALUDO_WA(nombre));
+      await msg.reply(SALUDO_WA());
       console.log(`✅ Auto-respuesta enviada a ${nombre}`);
       return;
     }
